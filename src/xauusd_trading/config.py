@@ -1,0 +1,107 @@
+"""Environment-backed configuration using Pydantic Settings."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings for the 6-agent XAU/USD LangGraph trading system."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # 1. Execution Mode (Safe Default: Paper Trading)
+    paper_trading: bool = True
+    broker_provider: Literal["paper", "mt5", "oanda", "ibkr"] = "paper"
+    symbol: Literal["XAU/USD"] = "XAU/USD"
+
+    # 2. LLM Provider
+    llm_provider: Literal["mock", "openai", "anthropic", "google"] = "mock"
+    llm_model: str = "gpt-4o"
+    llm_temperature: float = Field(default=0.0, ge=0.0, le=1.0)
+    llm_request_timeout_seconds: float = Field(default=25.0, gt=0.0)
+
+    openai_api_key: str | None = None
+    anthropic_api_key: str | None = None
+    google_api_key: str | None = None
+
+    # 3. Hard Risk Management & Capital Preservation
+    account_equity_usd: float = Field(default=100_000.0, gt=0.0)
+    max_risk_per_trade_pct: float = Field(default=1.0, gt=0.0, le=5.0)
+    min_risk_reward_ratio: float = Field(default=2.0, ge=1.0)
+    max_daily_drawdown_pct: float = Field(default=3.0, gt=0.0, le=15.0)
+    max_concurrent_positions: int = Field(default=2, ge=1)
+    atr_sl_buffer_multiplier: float = Field(default=0.5, ge=0.0, le=3.0)
+    contract_size_oz: float = Field(default=100.0, gt=0.0)
+    min_lot_size: float = Field(default=0.01, gt=0.0)
+    lot_step: float = Field(default=0.01, gt=0.0)
+    max_lot_size: float = Field(default=20.0, gt=0.0)
+
+    # 4. Deterministic Veto Gate Thresholds
+    max_spread_pips: float = Field(default=3.5, gt=0.0)
+    max_slippage_pips: float = Field(default=2.0, ge=0.0)
+    news_blackout_minutes: int = Field(default=30, ge=0)
+    stale_data_seconds: int = Field(default=60, ge=1)
+    confluence_conflict_confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+    block_thin_asian_liquidity: bool = True
+
+    # 5. Orchestration, Checkpointing & Resilience
+    checkpoint_backend: Literal["memory", "sqlite"] = "memory"
+    checkpoint_sqlite_path: str = "./data/xauusd_checkpoints.sqlite"
+    node_timeout_seconds: float = Field(default=30.0, gt=0.0)
+    node_max_retries: int = Field(default=2, ge=0, le=5)
+    node_retry_base_delay_seconds: float = Field(default=0.5, ge=0.0)
+
+    # 6. Dashboard State Streaming (WebSocket & CORS)
+    stream_host: str = "127.0.0.1"
+    stream_port: int = Field(default=8000, ge=1, le=65535)
+    stream_heartbeat_seconds: float = Field(default=15.0, gt=0.0)
+    cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    # 7. Live XAU/USD Market Feed Adapter (OANDA v20 Practice / MT5 Demo)
+    feed_provider: Literal["none", "oanda", "mt5"] = "none"
+    feed_stale_tick_seconds: float = Field(default=5.0, gt=0.0)
+    mt5_poll_interval_ms: int = Field(default=250, ge=50, le=5000)
+
+    # 8. Supabase Backend Persistence (service_role key ONLY on backend!)
+    supabase_url: str | None = None
+    supabase_service_role_key: str | None = None
+
+    # 9. Broker Credentials (used only when paper_trading=False or live feed enabled)
+    oanda_api_token: str | None = None
+    oanda_api_key: str | None = None
+    oanda_account_id: str | None = None
+    oanda_environment: Literal["practice", "live"] = "practice"
+
+    mt5_login: str | None = None
+    mt5_password: str | None = None
+    mt5_server: str | None = None
+    mt5_path: str | None = None
+    mt5_bridge_url: str | None = None
+
+    ibkr_host: str = "127.0.0.1"
+    ibkr_port: int = 7497
+    ibkr_client_id: int = 42
+
+    def allowed_origins_list(self) -> list[str]:
+        """Parse comma-separated CORS_ALLOWED_ORIGINS into a clean allowlist."""
+        return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+
+    def spread_pips_to_price(self, pips: float) -> float:
+        """Convert XAU/USD pips to USD price delta (1 pip = $0.10)."""
+        return round(pips * 0.10, 4)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached runtime settings instance."""
+    return Settings()
