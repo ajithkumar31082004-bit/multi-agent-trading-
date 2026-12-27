@@ -1,0 +1,13 @@
+.git
+.venv
+dashboard/node_modules
+dashboard/dist
+tests
+__pycache__
+*.pyc
+.pytest_cache
+.env
+.env.*
+*.sqlite
+*.db
+logs
