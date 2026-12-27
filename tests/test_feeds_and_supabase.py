@@ -163,6 +163,26 @@ async def test_supabase_writer_batches_and_upserts():
     assert order_row["broker_status"] == "FILLED"
 
 
+def test_supabase_writer_opaque_secret_key_header_format():
+    opaque_cfg = Settings(
+        supabase_url="https://example.supabase.co",
+        supabase_secret_key="sb_secret_dummyOpaqueKeyValue",
+    )
+    opaque_writer = SupabaseAsyncWriter(opaque_cfg)
+    h_opaque = opaque_writer._headers()
+    assert h_opaque["apikey"] == "sb_secret_dummyOpaqueKeyValue"
+    assert "Authorization" not in h_opaque
+
+    legacy_cfg = Settings(
+        supabase_url="https://example.supabase.co",
+        supabase_service_role_key="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.legacy",
+    )
+    legacy_writer = SupabaseAsyncWriter(legacy_cfg)
+    h_legacy = legacy_writer._headers()
+    assert h_legacy["apikey"] == legacy_cfg.supabase_service_role_key
+    assert h_legacy["Authorization"] == f"Bearer {legacy_cfg.supabase_service_role_key}"
+
+
 def test_dashboard_ws_subscribe_ping_and_scenario_flow():
     cfg = Settings(
         paper_trading=True,

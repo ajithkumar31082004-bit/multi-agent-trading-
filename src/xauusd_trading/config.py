@@ -72,9 +72,15 @@ class Settings(BaseSettings):
     feed_stale_tick_seconds: float = Field(default=5.0, gt=0.0)
     mt5_poll_interval_ms: int = Field(default=250, ge=50, le=5000)
 
-    # 8. Supabase Backend Persistence (service_role key ONLY on backend!)
+    # 8. Supabase Backend Persistence (secret / service_role key ONLY on backend!)
     supabase_url: str | None = None
+    supabase_secret_key: str | None = None
     supabase_service_role_key: str | None = None
+    supabase_jwks_url: str | None = None
+
+    def effective_supabase_backend_key(self) -> str:
+        """Return preferred backend Supabase key (new sb_secret_ first, then legacy service_role)."""
+        return (self.supabase_secret_key or self.supabase_service_role_key or "").strip()
 
     # 9. Broker Credentials (used only when paper_trading=False or live feed enabled)
     oanda_api_token: str | None = None

@@ -30,8 +30,8 @@ class SupabaseAsyncWriter:
     ) -> None:
         self.settings = settings
         self.url = (settings.supabase_url or "").rstrip("/")
-        self.service_role_key = settings.supabase_service_role_key or ""
-        self.enabled = bool(self.url and self.service_role_key)
+        self.backend_key = settings.effective_supabase_backend_key()
+        self.enabled = bool(self.url and self.backend_key)
         self.batch_size = batch_size
         self.flush_interval_seconds = flush_interval_seconds
 
@@ -46,11 +46,14 @@ class SupabaseAsyncWriter:
 
     def _headers(self, *, upsert: bool = False, ignore_duplicates: bool = False) -> dict[str, str]:
         headers = {
-            "apikey": self.service_role_key,
-            "Authorization": f"Bearer {self.service_role_key}",
+            "apikey": self.backend_key,
             "Content-Type": "application/json",
             "Prefer": "return=minimal",
         }
+        # New opaque Supabase keys (sb_secret_ / sb_publishable_) are NOT JWTs and must
+        # only be sent on `apikey`. Legacy JWT service_role keys also use Bearer auth.
+        if not self.backend_key.startswith("sb_"):
+            headers["Authorization"] = f"Bearer {self.backend_key}"
         if ignore_duplicates:
             # ON CONFLICT DO NOTHING: safe for append-only tables with UPDATE/DELETE triggers
             headers["Prefer"] = "resolution=ignore-duplicates,return=minimal"

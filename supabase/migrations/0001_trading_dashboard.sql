@@ -27,7 +27,7 @@ create index if not exists idx_audit_logs_severity on public.audit_logs (severit
 create or replace function public.prevent_audit_log_mutation()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path = ''
 as $$
 begin
@@ -35,6 +35,8 @@ begin
     using errcode = '42501';
 end;
 $$;
+
+revoke execute on function public.prevent_audit_log_mutation() from public, anon, authenticated;
 
 drop trigger if exists trg_audit_logs_immutable on public.audit_logs;
 create trigger trg_audit_logs_immutable

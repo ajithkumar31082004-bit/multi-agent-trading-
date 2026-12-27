@@ -35,7 +35,7 @@ create index if not exists idx_execution_orders_created_desc
 create or replace function public.prevent_order_mutation()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path = ''
 as $$
 begin
@@ -43,6 +43,8 @@ begin
     using errcode = '42501';
 end;
 $$;
+
+revoke execute on function public.prevent_order_mutation() from public, anon, authenticated;
 
 drop trigger if exists trg_immutable_orders on public.execution_orders;
 create trigger trg_immutable_orders
