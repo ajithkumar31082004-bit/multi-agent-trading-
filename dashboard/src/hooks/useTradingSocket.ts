@@ -137,10 +137,12 @@ export function useTradingSocket(): UseTradingSocketResult {
           if (msg.marketTick) {
             setMarketTick(msg.marketTick);
             lastTickReceivedRef.current = Date.now();
+          } else {
+            setMarketTick(null);
+            lastTickReceivedRef.current = null;
+            setLastTickAgeMs(null);
           }
-          if (msg.feedHealth) {
-            setFeedHealth(msg.feedHealth);
-          }
+          setFeedHealth(msg.feedHealth ?? null);
           break;
         case "agent_update":
           setAgents((prev) => {
@@ -296,6 +298,10 @@ export function useTradingSocket(): UseTradingSocketResult {
   }, []);
 
   const setMockMode = useCallback((enabled: boolean) => {
+    setMarketTick(null);
+    lastTickReceivedRef.current = null;
+    setLastTickAgeMs(null);
+    setFeedHealth(null);
     setMockModeState(enabled);
   }, []);
 

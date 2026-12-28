@@ -239,6 +239,7 @@ def test_dashboard_ws_subscribe_ping_and_scenario_flow():
                 seen_veto = True
                 assert frame["vetoGate"]["ruleId"] == "NEWS_BLACKOUT_VETO"
                 assert "NEWS_BLACKOUT_VETO" in frame["vetoGate"]["triggeredRules"]
+                assert frame["vetoGate"]["threshold"] == "outside +/-30m window"
                 assert len(frame["vetoGate"]["reasons"]) >= 1
                 break
         assert seen_veto is True

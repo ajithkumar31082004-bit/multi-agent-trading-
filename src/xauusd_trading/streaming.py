@@ -417,16 +417,28 @@ class TradingBroadcastHub:
             else:
                 triggers = vg.get("triggered_by") or ["VETO"]
                 reasons = vg.get("reasons") or ["Deterministic veto gate blocked execution."]
+                primary_rule = triggers[0]
+                rule_thresholds = {
+                    "NEWS_BLACKOUT_VETO": f"outside +/-{self.settings.news_blackout_minutes}m window",
+                    "SPREAD_LIQUIDITY_VETO": f"spread <= {self.settings.max_spread_pips:.2f} pips",
+                    "STALE_DATA_VETO": f"age <= {self.settings.stale_data_seconds}s",
+                    "CONFLUENCE_CONFLICT_VETO": f"conflict <= {self.settings.confluence_conflict_confidence:.2f}",
+                    "RISK_LIMIT_VETO": (
+                        f"DD < {self.settings.max_daily_drawdown_pct:.1f}% · "
+                        f"R:R >= {self.settings.min_risk_reward_ratio:.1f}"
+                    ),
+                }
+                threshold_label = rule_thresholds.get(primary_rule, "Policy limit")
                 await self.publish_veto_update(
                     {
                         "active": True,
                         "status": "VETOED",
-                        "ruleId": triggers[0],
+                        "ruleId": primary_rule,
                         "triggeredRules": triggers,
                         "reasons": reasons,
                         "reason": "; ".join(reasons),
                         "triggeredBy": node,
-                        "threshold": "Strict policy limit",
+                        "threshold": threshold_label,
                         "observedValue": f"risk_score={vg.get('risk_score', 1.0):.2f}",
                         "updatedAt": now_ts,
                     }
