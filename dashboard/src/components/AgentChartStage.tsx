@@ -210,9 +210,14 @@ export function AgentChartStage({
   const latestOrder =
     executionOrders.length > 0 ? executionOrders[executionOrders.length - 1] ?? null : null;
 
+  // Treat Execution Agent VETOED status as halted even during COOLDOWN recovery
+  const executionHalted =
+    vetoGate.status === "VETOED" ||
+    agents.some((a) => a.id === "execution" && a.status === "VETOED");
+
   // Latest active filled order (used for TP/SL/Entry lines when not halted)
   const activeFilledOrder = useMemo(() => {
-    if (vetoGate.status === "VETOED") return null;
+    if (executionHalted) return null;
     for (let i = executionOrders.length - 1; i >= 0; i -= 1) {
       const ord = executionOrders[i];
       if (
@@ -224,7 +229,7 @@ export function AgentChartStage({
       }
     }
     return null;
-  }, [executionOrders, vetoGate.status]);
+  }, [executionOrders, executionHalted]);
 
   const lastCandle = candles[candles.length - 1] ?? {
     id: 0,
@@ -259,10 +264,10 @@ export function AgentChartStage({
     const bsl = parsedBsl ?? Number((swingHigh + 1.8).toFixed(2));
     const ssl = Number((swingLow - 1.4).toFixed(2));
 
-    const showProjections = activeFilledOrder !== null || vetoGate.status !== "VETOED";
+    const showProjections = !executionHalted;
 
     return { entry, sl, tp, bsl, ssl, swingHigh, swingLow, showProjections };
-  }, [candles, followAgents, lastCandle.close, activeFilledOrder, riskPlan, agents, vetoGate.status]);
+  }, [candles, followAgents, lastCandle.close, activeFilledOrder, riskPlan, agents, executionHalted]);
 
   // Compute chart price domain & coordinate mappers
   const chart = useMemo(() => {
