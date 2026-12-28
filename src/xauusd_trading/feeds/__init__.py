@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from xauusd_trading.config import Settings, get_settings
 from xauusd_trading.feeds.base import FeedHealth, MarketFeedAdapter, MarketTick
+from xauusd_trading.feeds.macro_news import MacroEnrichmentStatus, MacroNewsEnricher
 from xauusd_trading.feeds.mt5 import MT5MarketFeedAdapter
 from xauusd_trading.feeds.oanda import OandaMarketFeedAdapter
 
@@ -23,6 +24,8 @@ __all__ = [
     "MarketTick",
     "FeedHealth",
     "MarketFeedAdapter",
+    "MacroEnrichmentStatus",
+    "MacroNewsEnricher",
     "OandaMarketFeedAdapter",
     "MT5MarketFeedAdapter",
     "get_market_feed_adapter",

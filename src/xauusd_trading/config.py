@@ -72,6 +72,13 @@ class Settings(BaseSettings):
     feed_stale_tick_seconds: float = Field(default=5.0, gt=0.0)
     mt5_poll_interval_ms: int = Field(default=250, ge=50, le=5000)
 
+    # 7b. Optional Macro & News Enrichment (NewsAPI + Alpha Vantage, TTL-cached)
+    newsapi_key: str | None = None
+    alpha_vantage_api_key: str | None = None
+    newsapi_cache_ttl_seconds: int = Field(default=1200, ge=60)
+    alpha_vantage_cache_ttl_seconds: int = Field(default=14400, ge=300)
+    macro_http_timeout_seconds: float = Field(default=8.0, gt=0.0)
+
     # 8. Supabase Backend Persistence (secret / service_role key ONLY on backend!)
     supabase_url: str | None = None
     supabase_secret_key: str | None = None

@@ -24,7 +24,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 from xauusd_trading.config import Settings, get_settings
-from xauusd_trading.feeds import FeedHealth, MarketFeedAdapter, MarketTick, get_market_feed_adapter
+from xauusd_trading.feeds import (
+    FeedHealth,
+    MacroNewsEnricher,
+    MarketFeedAdapter,
+    MarketTick,
+    get_market_feed_adapter,
+)
 from xauusd_trading.graph import build_trading_graph, get_run_config, managed_checkpointer
 from xauusd_trading.mocks import build_scenarios
 from xauusd_trading.persistence import SupabaseAsyncWriter
@@ -522,12 +528,14 @@ def create_streaming_app(
     *,
     feed_adapter: MarketFeedAdapter | None = None,
     supabase_writer: SupabaseAsyncWriter | None = None,
+    macro_enricher: MacroNewsEnricher | None = None,
 ) -> FastAPI:
     """Create FastAPI server exposing CORS-protected `/health` and `/ws/trading`."""
     cfg = settings or get_settings()
     allowed_origins = cfg.allowed_origins_list()
     writer = supabase_writer if supabase_writer is not None else SupabaseAsyncWriter(cfg)
     feed = feed_adapter if feed_adapter is not None else get_market_feed_adapter(cfg)
+    enricher = macro_enricher if macro_enricher is not None else MacroNewsEnricher(cfg)
     hub = TradingBroadcastHub(cfg, supabase_writer=writer)
 
     @asynccontextmanager
@@ -558,6 +566,7 @@ def create_streaming_app(
                     await feed_task
                 except asyncio.CancelledError:
                     pass
+            await enricher.close()
             await writer.stop()
 
     app = FastAPI(
@@ -574,6 +583,7 @@ def create_streaming_app(
     )
     app.state.hub = hub
     app.state.supabase_writer = writer
+    app.state.macro_enricher = enricher
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -586,6 +596,7 @@ def create_streaming_app(
             "feed_provider": cfg.feed_provider,
             "feed_health": feed.health().model_dump(mode="json") if feed else hub.feed_health.model_dump(mode="json"),
             "supabase_enabled": writer.enabled,
+            "macro_enrichment": enricher.status(),
             "allowed_origins": allowed_origins,
         }
 
@@ -629,6 +640,9 @@ def create_streaming_app(
                     scenarios = build_scenarios()
                     state = scenarios.get(scenario_name) or scenarios["happy_path_bullish"]
                     thread_id = str(payload.get("run_id") or f"dash-{uuid.uuid4().hex[:8]}")
+                    if enricher.enabled:
+                        enriched_macro = await enricher.enrich_macro_inputs(state.get("macro_inputs"))
+                        state = {**state, "macro_inputs": enriched_macro}
                     state = {**state, "run_id": thread_id}
                     async with managed_checkpointer(cfg) as checkpointer:
                         graph = build_trading_graph(settings=cfg, checkpointer=checkpointer)
