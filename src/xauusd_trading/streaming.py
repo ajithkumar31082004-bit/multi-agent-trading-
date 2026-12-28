@@ -44,11 +44,11 @@ DASHBOARD_NODES = {
 
 NODE_TO_AGENT_META: dict[str, dict[str, str]] = {
     "market_scanner_node": {"id": "market_scanner", "name": "Market Scanner", "role": "Market Data"},
-    "liquidity_node": {"id": "liquidity", "name": "Liquidity / SMC", "role": "Signal Engine"},
-    "technical_node": {"id": "technical", "name": "Technical MTF", "role": "Compliance"},
-    "sentiment_node": {"id": "sentiment", "name": "Macro & Sentiment", "role": "Macro/News"},
-    "risk_node": {"id": "risk", "name": "Risk Manager", "role": "Risk Manager"},
-    "execution_node": {"id": "execution", "name": "Execution Engine", "role": "Execution"},
+    "liquidity_node": {"id": "liquidity", "name": "Liquidity Agent", "role": "Signal Engine"},
+    "technical_node": {"id": "technical", "name": "Technical Agent", "role": "Compliance"},
+    "sentiment_node": {"id": "sentiment", "name": "Sentiment Agent", "role": "Macro/News"},
+    "risk_node": {"id": "risk", "name": "Risk Management", "role": "Risk Manager"},
+    "execution_node": {"id": "execution", "name": "Execution Agent", "role": "Execution"},
 }
 
 

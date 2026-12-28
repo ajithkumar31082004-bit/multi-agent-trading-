@@ -101,7 +101,7 @@ function formatTime(iso: string): { relative: string; exact: string } {
 export function AgentGrid({ agents, flashedAgentIds }: AgentGridProps) {
   return (
     <section aria-label="Specialized Trading Agents">
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
           Multi-Agent Fleet ({agents.length}/6 Active Nodes)
         </h2>

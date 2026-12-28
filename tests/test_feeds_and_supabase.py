@@ -203,6 +203,14 @@ def test_dashboard_ws_subscribe_ping_and_scenario_flow():
         snap = json.loads(ws.receive_text())
         assert snap["type"] == "snapshot"
         assert len(snap["agents"]) == 6
+        assert [a["name"] for a in snap["agents"]] == [
+            "Market Scanner",
+            "Liquidity Agent",
+            "Technical Agent",
+            "Sentiment Agent",
+            "Risk Management",
+            "Execution Agent",
+        ]
         assert snap["vetoGate"]["status"] == "OPEN"
         assert "executionOrders" in snap
 
