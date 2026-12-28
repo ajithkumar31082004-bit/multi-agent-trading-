@@ -233,7 +233,9 @@ def test_dashboard_ws_subscribe_ping_and_scenario_flow():
 
         ws.send_text(json.dumps({"type": "run_scenario", "scenario": "veto_news_blackout"}))
         seen_veto = False
-        for _ in range(40):
+        seen_risk_reset = False
+        seen_exec_vetoed = False
+        for _ in range(50):
             frame = json.loads(ws.receive_text())
             if frame.get("type") == "veto_update" and frame["vetoGate"]["status"] == "VETOED":
                 seen_veto = True
@@ -241,8 +243,16 @@ def test_dashboard_ws_subscribe_ping_and_scenario_flow():
                 assert "NEWS_BLACKOUT_VETO" in frame["vetoGate"]["triggeredRules"]
                 assert frame["vetoGate"]["threshold"] == "outside +/-30m window"
                 assert len(frame["vetoGate"]["reasons"]) >= 1
+            elif frame.get("type") == "agent_update":
+                if frame["agent"]["id"] == "risk" and frame["agent"]["status"] == "IDLE":
+                    seen_risk_reset = True
+                elif frame["agent"]["id"] == "execution" and frame["agent"]["status"] == "VETOED":
+                    seen_exec_vetoed = True
+            if seen_veto and seen_risk_reset and seen_exec_vetoed:
                 break
         assert seen_veto is True
+        assert seen_risk_reset is True
+        assert seen_exec_vetoed is True
 
 
 def test_dashboard_ws_rejects_disallowed_origin():

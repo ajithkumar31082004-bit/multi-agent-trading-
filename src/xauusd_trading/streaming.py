@@ -454,6 +454,30 @@ class TradingBroadcastHub:
 
         if ev.event_type == "trade_aborted":
             eo = ev.payload.get("execution_order") or {}
+            abort_summary = eo.get("summary", "Trade aborted by Veto Gate.")
+            veto_stage = ((eo.get("broker_response") or {}).get("veto_stage")) or "pre_risk"
+            if veto_stage == "pre_risk":
+                self.latest_risk_plan = None
+                await self.publish_agent_update(
+                    {
+                        **self.agents["risk"],
+                        "status": "IDLE",
+                        "confidence": None,
+                        "lastMessage": "Skipped — halted at pre-risk Veto Gate.",
+                        "latencyMs": 0,
+                        "updatedAt": now_ts,
+                    }
+                )
+            await self.publish_agent_update(
+                {
+                    **self.agents["execution"],
+                    "status": "VETOED",
+                    "confidence": None,
+                    "lastMessage": abort_summary,
+                    "latencyMs": 0,
+                    "updatedAt": now_ts,
+                }
+            )
             await self.publish_order_update(
                 {
                     "id": eo.get("idempotency_key") or str(uuid.uuid4()),
@@ -474,14 +498,14 @@ class TradingBroadcastHub:
                     "brokerStatus": "NO_TRADE",
                     "slippagePips": 0.0,
                     "executedAtUtc": eo.get("executed_at_utc", now_ts),
-                    "summary": eo.get("summary", "Trade aborted by Veto Gate."),
+                    "summary": abort_summary,
                 }
             )
             await self.publish_audit_event(
                 source="veto_abort_node",
                 severity="CRITICAL",
                 event_type="TRADE_ABORTED",
-                summary=eo.get("summary", "Trade aborted by Veto Gate."),
+                summary=abort_summary,
                 payload=ev.payload,
             )
 
