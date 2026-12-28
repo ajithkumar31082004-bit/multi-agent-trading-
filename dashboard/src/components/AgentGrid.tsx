@@ -7,11 +7,16 @@ import {
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
-import type { AgentState, AgentStatus } from "../types/trading";
+import type { AgentState, AgentStatus, VetoGateStatus } from "../types/trading";
+import { AGENT_PALETTES, AgentAvatar } from "./AgentAvatar";
 
 interface AgentGridProps {
   agents: AgentState[];
   flashedAgentIds: Record<string, number>;
+  vetoStatus?: VetoGateStatus;
+  selectedAgentId?: string | null;
+  onSelectAgent?: (id: string | null) => void;
+  calmMode?: boolean;
 }
 
 const STATUS_CONFIG: Record<
@@ -98,7 +103,14 @@ function formatTime(iso: string): { relative: string; exact: string } {
   };
 }
 
-export function AgentGrid({ agents, flashedAgentIds }: AgentGridProps) {
+export function AgentGrid({
+  agents,
+  flashedAgentIds,
+  vetoStatus = "OPEN",
+  selectedAgentId = null,
+  onSelectAgent,
+  calmMode = false,
+}: AgentGridProps) {
   return (
     <section aria-label="Specialized Trading Agents">
       <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
@@ -106,7 +118,10 @@ export function AgentGrid({ agents, flashedAgentIds }: AgentGridProps) {
           Multi-Agent Fleet ({agents.length}/6 Active Nodes)
         </h2>
         <span className="tabular-mono text-[11px] text-slate-500">
-          Parallel Analysis → Veto Gate → Risk → Execution
+          Tap any agent to highlight on chart
+          <span className="hidden sm:inline">
+            {" "}· Parallel Analysis → Veto Gate → Risk → Execution
+          </span>
         </span>
       </div>
 
@@ -120,14 +135,21 @@ export function AgentGrid({ agents, flashedAgentIds }: AgentGridProps) {
           const time = formatTime(agent.updatedAt);
           const flashKey = flashedAgentIds[agent.id] ?? 0;
           const isVetoed = agent.status === "VETOED" || agent.status === "ERROR";
+          const isSelected = selectedAgentId === agent.id;
+          const palette = AGENT_PALETTES[agent.id];
 
           return (
-            <article
+            <button
               key={`${agent.id}-${flashKey}`}
-              className={`flex flex-col justify-between rounded-xl border bg-slate-900/75 p-4 transition-colors ${
-                isVetoed
+              type="button"
+              onClick={() => onSelectAgent?.(isSelected ? null : agent.id)}
+              aria-pressed={isSelected}
+              className={`flex w-full flex-col justify-between rounded-xl border bg-slate-900/75 p-4 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                isSelected
+                  ? "bg-slate-900/95 shadow-lg"
+                  : isVetoed
                   ? "border-rose-500/45"
-                  : "border-slate-800/90 hover:border-slate-700"
+                  : "border-slate-800/90 hover:border-slate-600"
               } ${
                 flashKey > 0
                   ? isVetoed
@@ -135,16 +157,34 @@ export function AgentGrid({ agents, flashedAgentIds }: AgentGridProps) {
                     : "animate-border-flash"
                   : ""
               }`}
+              style={
+                isSelected && palette
+                  ? {
+                      borderColor: isVetoed ? "#f43f5e" : palette.ring,
+                      boxShadow: `0 0 0 1px ${isVetoed ? "#f43f5e" : palette.ring}`,
+                    }
+                  : undefined
+              }
             >
-              <div>
+              <div className="w-full">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h3 className="truncate text-sm font-semibold text-slate-100">
-                      {agent.name}
-                    </h3>
-                    <p className="text-[11px] uppercase tracking-wider text-slate-500">
-                      {agent.role}
-                    </p>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <AgentAvatar
+                      agentId={agent.id}
+                      status={agent.status}
+                      vetoStatus={vetoStatus}
+                      size="md"
+                      selected={isSelected}
+                      calmMode={calmMode}
+                    />
+                    <div className="min-w-0">
+                      <h3 className="truncate text-sm font-semibold text-slate-100">
+                        {agent.name}
+                      </h3>
+                      <p className="text-[11px] uppercase tracking-wider text-slate-500">
+                        {agent.role}
+                      </p>
+                    </div>
                   </div>
                   <span
                     className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold tracking-wider ${cfg.badge}`}
@@ -177,7 +217,7 @@ export function AgentGrid({ agents, flashedAgentIds }: AgentGridProps) {
               </div>
 
               {/* Footer: Latency + Timestamps */}
-              <div className="mt-3 flex items-center justify-between border-t border-slate-800/80 pt-2.5 tabular-mono text-[11px] text-slate-500">
+              <div className="mt-3 flex w-full items-center justify-between border-t border-slate-800/80 pt-2.5 tabular-mono text-[11px] text-slate-500">
                 <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-slate-300">
                   {typeof agent.latencyMs === "number" ? `${agent.latencyMs}ms` : "—"}
                 </span>
@@ -185,7 +225,7 @@ export function AgentGrid({ agents, flashedAgentIds }: AgentGridProps) {
                   {time.relative} <span className="text-slate-600">·</span> {time.exact}
                 </span>
               </div>
-            </article>
+            </button>
           );
         })}
       </div>

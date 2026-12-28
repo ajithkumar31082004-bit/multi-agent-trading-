@@ -182,10 +182,13 @@ export function startMockTradingStream(
     },
   });
 
-  // High-frequency XAU/USD tick emitter (every 750ms)
+  // High-frequency XAU/USD tick emitter (every 700ms with smooth sinusoidal swing waves)
+  let tickStep = 0;
   const tickTimer = window.setInterval(() => {
-    const delta = (Math.random() - 0.49) * 0.45;
-    mid = Math.max(2640, Math.min(2730, mid + delta));
+    tickStep += 1;
+    const wave = Math.sin(tickStep * 0.35) * 0.52;
+    const jitter = (Math.random() - 0.5) * 0.48;
+    mid = Math.max(2660, Math.min(2712, mid + wave + jitter));
     const spreadPips = Number((1.6 + Math.random() * 0.9).toFixed(1));
     const spreadUsd = spreadPips * 0.1;
     const bid = Number((mid - spreadUsd / 2).toFixed(2));
@@ -202,9 +205,9 @@ export function startMockTradingStream(
         source: "MOCK",
       },
     });
-  }, 750);
+  }, 700);
 
-  // Agent & Veto Gate scenario cycle (every 4.5s)
+  // Agent & Veto Gate scenario cycle (every 4.2s)
   const scenarioTimer = window.setInterval(() => {
     cycle += 1;
     const now = new Date().toISOString();
@@ -218,6 +221,17 @@ export function startMockTradingStream(
           status: "ANALYZING",
           lastMessage: "Scanning H1/M15 ATR-14 regime and USD macro calendar (+/-30m)...",
           latencyMs: 21,
+          updatedAt: now,
+        },
+      });
+      onMessage({
+        type: "agent_update",
+        agent: {
+          ...INITIAL_AGENTS[1]!,
+          status: "SIGNAL_LONG",
+          confidence: 0.82,
+          lastMessage: `BSL ${(mid + 5.8).toFixed(2)} pool intact · SSL sweep confirmed`,
+          latencyMs: 39,
           updatedAt: now,
         },
       });
@@ -273,8 +287,19 @@ export function startMockTradingStream(
           ...INITIAL_AGENTS[0]!,
           status: "VETOED",
           confidence: 0.99,
-          lastMessage: "SPREAD SPIKE 6.4p > max 3.5p · Execution halted immediately.",
+          lastMessage: "SPREAD spread=6.4p (spike) > max 3.5p · Execution halted.",
           latencyMs: 14,
+          updatedAt: now,
+        },
+      });
+      onMessage({
+        type: "agent_update",
+        agent: {
+          ...INITIAL_AGENTS[4]!,
+          status: "IDLE",
+          confidence: undefined,
+          lastMessage: "Skipped — halted at pre-risk Veto Gate.",
+          latencyMs: 0,
           updatedAt: now,
         },
       });

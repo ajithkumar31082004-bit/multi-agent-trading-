@@ -33,3 +33,107 @@
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
+
+/* ==========================================================================
+   Bot Desk Chart & Expressive Agent Avatar Animations
+   Respects both OS prefers-reduced-motion and UI Animation: Calm toggle.
+   All persistent motion stays compositor-safe (transform / opacity) or SVG dash.
+   ========================================================================== */
+
+@keyframes dash-flow {
+  from {
+    stroke-dashoffset: 44;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes avatar-bob {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+@keyframes avatar-bounce {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  45% {
+    transform: translate3d(0, -6px, 0) scale(1.04);
+  }
+}
+
+@keyframes avatar-shake {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-2.5px, 0, 0);
+  }
+  40% {
+    transform: translate3d(2.5px, 0, 0);
+  }
+  60% {
+    transform: translate3d(-1.5px, 0, 0);
+  }
+  80% {
+    transform: translate3d(1.5px, 0, 0);
+  }
+}
+
+@keyframes avatar-blink {
+  0%, 44%, 48%, 100% {
+    transform: scaleY(1);
+  }
+  46% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes halo-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.1);
+  }
+}
+
+.dash-flow {
+  stroke-dasharray: 6 5;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-motion="normal"] .dash-flow {
+    animation: dash-flow 1.8s linear infinite;
+  }
+
+  [data-motion="normal"] .anim-bob {
+    animation: avatar-bob 3.6s ease-in-out infinite;
+  }
+
+  [data-motion="normal"] .anim-bounce {
+    animation: avatar-bounce 2.2s ease-in-out infinite;
+  }
+
+  [data-motion="normal"] .anim-shake {
+    animation: avatar-shake 1.6s ease-in-out infinite;
+  }
+
+  [data-motion="normal"] .anim-blink {
+    transform-origin: center;
+    transform-box: fill-box;
+    animation: avatar-blink 4.5s ease-in-out infinite;
+  }
+
+  [data-motion="normal"] .anim-halo {
+    transform-origin: center;
+    animation: halo-pulse 2.4s ease-in-out infinite;
+  }
+}

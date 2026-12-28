@@ -1,11 +1,17 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { PlayCircle, ShieldAlert } from "lucide-react";
+import { AgentChartStage } from "./components/AgentChartStage";
 import { AgentGrid } from "./components/AgentGrid";
 import { AuditLog } from "./components/AuditLog";
 import { HeaderBar } from "./components/HeaderBar";
 import { OrderFeed } from "./components/OrderFeed";
 import { VetoGateBanner } from "./components/VetoGateBanner";
 import { useTradingSocket } from "./hooks/useTradingSocket";
+
+function getPreferredReducedMotion(): boolean {
+  if (typeof window === "undefined" || !window.matchMedia) return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 export function App() {
   const {
@@ -28,6 +34,9 @@ export function App() {
     reconnect,
     triggerScenario,
   } = useTradingSocket();
+
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [calmMode, setCalmMode] = useState<boolean>(getPreferredReducedMotion);
 
   const fullState = useMemo(
     () => ({
@@ -59,7 +68,10 @@ export function App() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div
+      data-motion={calmMode ? "calm" : "normal"}
+      className="min-h-screen bg-slate-950 text-slate-100"
+    >
       <HeaderBar
         connectionStatus={connectionStatus}
         mockMode={mockMode}
@@ -110,7 +122,27 @@ export function App() {
           </div>
         )}
 
-        <AgentGrid agents={agents} flashedAgentIds={flashedAgentIds} />
+        <AgentChartStage
+          agents={agents}
+          vetoGate={vetoGate}
+          marketTick={marketTick}
+          executionOrders={executionOrders}
+          riskPlan={riskPlan}
+          selectedAgentId={selectedAgentId}
+          onSelectAgent={setSelectedAgentId}
+          mockMode={mockMode}
+          calmMode={calmMode}
+          onToggleCalmMode={() => setCalmMode((v) => !v)}
+        />
+
+        <AgentGrid
+          agents={agents}
+          flashedAgentIds={flashedAgentIds}
+          vetoStatus={vetoGate.status}
+          selectedAgentId={selectedAgentId}
+          onSelectAgent={setSelectedAgentId}
+          calmMode={calmMode}
+        />
 
         <OrderFeed orders={executionOrders} />
 
