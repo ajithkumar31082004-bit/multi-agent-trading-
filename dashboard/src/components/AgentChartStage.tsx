@@ -836,7 +836,10 @@ export function AgentChartStage({
 
           {/* Bottom Time Labels */}
           {chart.visible.map((c, i) => {
-            if (i % Math.max(4, Math.floor(chart.visible.length / 5)) !== 0 && i !== chart.visible.length - 1) {
+            const step = Math.max(4, Math.floor(chart.visible.length / 5));
+            const isLast = i === chart.visible.length - 1;
+            const tooCloseToLast = !isLast && chart.visible.length - 1 - i < Math.max(2, Math.ceil(step * 0.6));
+            if (!isLast && (i % step !== 0 || tooCloseToLast)) {
               return null;
             }
             return (
