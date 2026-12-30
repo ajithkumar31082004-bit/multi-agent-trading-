@@ -52,8 +52,9 @@ def _bars_from_closes(
     return bars
 
 
-def test_all_seven_strategies_registered():
+def test_all_fourteen_strategies_registered():
     assert set(ALL_STRATEGIES.keys()) == {
+        # Batch 1 (7 strategies)
         "cup_and_handle",
         "tight_range_breakout",
         "breakout_retest",
@@ -61,6 +62,14 @@ def test_all_seven_strategies_registered():
         "symmetrical_triangle",
         "inverse_head_and_shoulders",
         "ema_9_21_smc_crossover",
+        # Batch 2 SMC & Structure (7 strategies)
+        "smc_impulse_correction",
+        "open_sweep_po3",
+        "ihs_neckline_retest",
+        "external_internal_bos",
+        "fibonacci_golden_zone",
+        "liquidity_sweep_choch",
+        "valid_bos_continuation",
     }
 
 
@@ -160,7 +169,7 @@ def test_backtest_is_causal_and_computes_suite_scorecard():
     assert early_full == early_ext
 
     suite = run_backtest_suite(bars, dataset="synth")
-    assert len(suite.results) == 7
+    assert len(suite.results) == 14
 
 
 @pytest.mark.asyncio
@@ -218,4 +227,18 @@ async def test_technical_node_gates_trade_by_passed_registry():
     out_passed = await node(state_passed)
     assert out_passed["technical_report"]["proposed_setup"]["action"] == "BUY"
     assert out_passed["technical_report"]["selected_strategy"] == "tight_range_breakout"
-    assert len(out_passed["technical_report"]["strategy_signals"]) == 7
+    assert len(out_passed["technical_report"]["strategy_signals"]) == 14
+
+
+def test_batch2_open_sweep_po3_detects_bullish_reclaim():
+    # Uptrend above EMA-21 -> sweeps below bar[-4].open -> reclaims bullishly above open
+    closes = [2600 + i * 0.8 for i in range(22)]
+    bars = _bars_from_closes(closes, spread=0.5)
+    anchor_open = bars[-1].close
+    bars.append(OHLCVBar(timestamp="2026-02-01T00:00:00+00:00", open=anchor_open, high=anchor_open + 0.8, low=anchor_open - 0.6, close=anchor_open + 0.2, volume=1000))
+    bars.append(OHLCVBar(timestamp="2026-02-01T01:00:00+00:00", open=anchor_open + 0.2, high=anchor_open + 0.4, low=anchor_open - 2.4, close=anchor_open - 1.1, volume=1400))
+    bars.append(OHLCVBar(timestamp="2026-02-01T02:00:00+00:00", open=anchor_open - 1.1, high=anchor_open + 0.1, low=anchor_open - 2.0, close=anchor_open - 0.3, volume=1200))
+    bars.append(OHLCVBar(timestamp="2026-02-01T03:00:00+00:00", open=anchor_open - 0.3, high=anchor_open + 2.2, low=anchor_open - 0.6, close=anchor_open + 1.9, volume=1900))
+    sig = ALL_STRATEGIES["open_sweep_po3"](bars, min_rr=2.0)
+    assert sig.action == TradeAction.BUY
+    assert sig.rr_ratio >= 2.0

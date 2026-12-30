@@ -658,6 +658,8 @@ def detect_ema_9_21_smc_crossover(
     return _hold(sid, sname, charts)
 
 
+from xauusd_trading.strategies.smc_detectors import BATCH2_SMC_STRATEGIES
+
 ALL_STRATEGIES: dict[str, StrategyFn] = {
     "cup_and_handle": detect_cup_and_handle,
     "tight_range_breakout": detect_tight_range_breakout,
@@ -666,4 +668,5 @@ ALL_STRATEGIES: dict[str, StrategyFn] = {
     "symmetrical_triangle": detect_symmetrical_triangle,
     "inverse_head_and_shoulders": detect_inverse_head_and_shoulders,
     "ema_9_21_smc_crossover": detect_ema_9_21_smc_crossover,
+    **BATCH2_SMC_STRATEGIES,
 }
