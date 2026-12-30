@@ -52,7 +52,7 @@ def _bars_from_closes(
     return bars
 
 
-def test_all_fourteen_strategies_registered():
+def test_all_twenty_strategies_registered():
     assert set(ALL_STRATEGIES.keys()) == {
         # Batch 1 (7 strategies)
         "cup_and_handle",
@@ -70,6 +70,13 @@ def test_all_fourteen_strategies_registered():
         "fibonacci_golden_zone",
         "liquidity_sweep_choch",
         "valid_bos_continuation",
+        # Batch 3 Price Action, Zones & Sweeps (6 strategies)
+        "fvg_ifvg_retest",
+        "hh_hl_pullback",
+        "sr_level_rejection",
+        "supply_demand_zone",
+        "trendline_bounce",
+        "liquidity_sweep_reversal",
     }
 
 
@@ -169,7 +176,7 @@ def test_backtest_is_causal_and_computes_suite_scorecard():
     assert early_full == early_ext
 
     suite = run_backtest_suite(bars, dataset="synth")
-    assert len(suite.results) == 14
+    assert len(suite.results) == 20
 
 
 @pytest.mark.asyncio
@@ -227,7 +234,7 @@ async def test_technical_node_gates_trade_by_passed_registry():
     out_passed = await node(state_passed)
     assert out_passed["technical_report"]["proposed_setup"]["action"] == "BUY"
     assert out_passed["technical_report"]["selected_strategy"] == "tight_range_breakout"
-    assert len(out_passed["technical_report"]["strategy_signals"]) == 14
+    assert len(out_passed["technical_report"]["strategy_signals"]) == 20
 
 
 def test_batch2_open_sweep_po3_detects_bullish_reclaim():
@@ -240,5 +247,38 @@ def test_batch2_open_sweep_po3_detects_bullish_reclaim():
     bars.append(OHLCVBar(timestamp="2026-02-01T02:00:00+00:00", open=anchor_open - 1.1, high=anchor_open + 0.1, low=anchor_open - 2.0, close=anchor_open - 0.3, volume=1200))
     bars.append(OHLCVBar(timestamp="2026-02-01T03:00:00+00:00", open=anchor_open - 0.3, high=anchor_open + 2.2, low=anchor_open - 0.6, close=anchor_open + 1.9, volume=1900))
     sig = ALL_STRATEGIES["open_sweep_po3"](bars, min_rr=2.0)
+    assert sig.action == TradeAction.BUY
+    assert sig.rr_ratio >= 2.0
+
+
+def test_batch3_liquidity_sweep_reversal_detects_ssl_reclaim():
+    # Equal lows around 2595 -> sweep spike down to 2592 -> bullish reclaim close above 2596
+    closes = [
+        2610, 2608, 2605, 2601, 2598, 2596.0, 2599, 2603, 2606, 2604,
+        2601, 2598, 2596.2, 2600, 2604, 2607, 2605, 2602, 2599, 2596.1,
+        2600, 2603, 2601, 2599, 2597.5, 2597.0,
+    ]
+    bars = _bars_from_closes(closes, spread=0.6)
+    bars.append(
+        OHLCVBar(
+            timestamp="2026-02-10T00:00:00+00:00",
+            open=2596.8,
+            high=2597.2,
+            low=2592.0,
+            close=2594.8,
+            volume=1800,
+        )
+    )
+    bars.append(
+        OHLCVBar(
+            timestamp="2026-02-10T01:00:00+00:00",
+            open=2594.8,
+            high=2599.2,
+            low=2593.5,
+            close=2598.8,
+            volume=2200,
+        )
+    )
+    sig = ALL_STRATEGIES["liquidity_sweep_reversal"](bars, min_rr=2.0)
     assert sig.action == TradeAction.BUY
     assert sig.rr_ratio >= 2.0
