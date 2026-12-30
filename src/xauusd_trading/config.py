@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     # 5. Orchestration, Checkpointing & Resilience
     checkpoint_backend: Literal["memory", "sqlite"] = "memory"
     checkpoint_sqlite_path: str = "./data/xauusd_checkpoints.sqlite"
+    enable_multi_strategy: bool = True
+    strategy_registry_path: str = "./data/strategy_registry.json"
     node_timeout_seconds: float = Field(default=30.0, gt=0.0)
     node_max_retries: int = Field(default=2, ge=0, le=5)
     node_retry_base_delay_seconds: float = Field(default=0.5, ge=0.0)

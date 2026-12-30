@@ -283,6 +283,8 @@ class TechnicalReport(BaseModel):
     key_resistance_levels: list[float] = Field(default_factory=list)
     proposed_setup: ProposedTradeSetup
     confluence_score: float = Field(..., ge=0.0, le=1.0)
+    selected_strategy: str | None = None
+    strategy_signals: list[dict[str, Any]] = Field(default_factory=list)
     summary: str
 
 
@@ -425,6 +427,8 @@ class TradingState(TypedDict, total=False):
     account_state: dict[str, Any]
     liquidity_signals: dict[str, Any]
     technical_override: dict[str, Any]
+    candle_history: dict[str, list[dict[str, Any]]]
+    strategy_registry: dict[str, Any]
 
     market_context: dict[str, Any]
     liquidity_report: dict[str, Any]
