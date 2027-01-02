@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     symbol: Literal["XAU/USD"] = "XAU/USD"
 
     # 2. LLM Provider
-    llm_provider: Literal["mock", "openai", "anthropic", "google", "xai"] = "mock"
+    llm_provider: Literal["mock", "openai", "anthropic", "google", "xai", "ollama"] = "mock"
     llm_model: str = "gpt-4o"
     llm_temperature: float = Field(default=0.0, ge=0.0, le=1.0)
     llm_request_timeout_seconds: float = Field(default=25.0, gt=0.0)
@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     google_api_key: str | None = None
     xai_api_key: str | None = None
     xai_model: str = "grok-3-mini"
+    ollama_base_url: str = "http://localhost:11434/v1"
+    ollama_model: str = "llama3.2:3b"
 
     # 3. Hard Risk Management & Capital Preservation
     account_equity_usd: float = Field(default=100_000.0, gt=0.0)

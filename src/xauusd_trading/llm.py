@@ -511,11 +511,86 @@ class XaiStructuredLLM:
         return schema.model_validate_json(content)
 
 
+class OllamaStructuredLLM:
+    """Optional local Ollama adapter using its OpenAI-compatible `/v1/chat/completions` JSON API.
+
+    Gracefully falls back to `MockStructuredLLM` if the local Ollama server is unreachable.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: Any | None = None,
+    ) -> None:
+        self.settings = settings
+        self.base_url = (settings.ollama_base_url or "http://localhost:11434/v1").rstrip("/")
+        self.model = (settings.ollama_model or "llama3.2:3b").strip()
+        self._transport = transport
+        self._fallback = MockStructuredLLM(settings)
+
+    async def invoke_structured(
+        self,
+        *,
+        node_name: str,
+        system_prompt: str,
+        payload: dict[str, Any],
+        schema: type[SchemaT],
+    ) -> SchemaT:
+        import logging
+
+        import httpx
+
+        prompt = (
+            f"Analyze this {node_name} snapshot for XAU/USD and reply with ONLY valid JSON "
+            f"matching {schema.__name__} schema:\n{json.dumps(schema.model_json_schema())}\n\n"
+            f"Input:\n{json.dumps(payload, indent=2)}"
+        )
+        endpoint = f"{self.base_url}/chat/completions"
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.settings.llm_request_timeout_seconds,
+                transport=self._transport,
+            ) as client:
+                resp = await client.post(
+                    endpoint,
+                    headers={"Content-Type": "application/json"},
+                    json={
+                        "model": self.model,
+                        "temperature": self.settings.llm_temperature,
+                        "response_format": {"type": "json_object"},
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": prompt},
+                        ],
+                    },
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except (httpx.HTTPError, OSError) as exc:
+            logging.getLogger(__name__).warning(
+                "Ollama endpoint %s unreachable (%s); falling back gracefully to MockStructuredLLM.",
+                endpoint,
+                type(exc).__name__,
+            )
+            return await self._fallback.invoke_structured(
+                node_name=node_name,
+                system_prompt=system_prompt,
+                payload=payload,
+                schema=schema,
+            )
+
+        content = data["choices"][0]["message"]["content"]
+        return schema.model_validate_json(content)
+
+
 def get_structured_llm(settings: Settings | None = None) -> StructuredAgentLLM:
     """Return configured structured LLM client (defaults to MockStructuredLLM)."""
     cfg = settings or get_settings()
     if cfg.llm_provider == "mock":
         return MockStructuredLLM(cfg)
+    if cfg.llm_provider == "ollama":
+        return OllamaStructuredLLM(cfg)
     if cfg.llm_provider == "xai":
         if not (cfg.xai_api_key or "").strip():
             import logging
