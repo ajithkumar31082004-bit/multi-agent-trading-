@@ -19,6 +19,7 @@ from xauusd_trading.schemas import (
     TradeAction,
     TradingState,
 )
+from xauusd_trading.strategies import extract_agent_strategy_summary
 
 
 def make_execution_node(
@@ -50,6 +51,11 @@ def make_execution_node(
             lot_size=plan.lot_size,
         )
 
+        suite = state.get("strategy_suite")
+        bucket = extract_agent_strategy_summary(suite, "Execution Agent")
+        trigger_confirmed = bool(suite.get("entry_trigger_confirmed", False)) if isinstance(suite, dict) else True
+        trigger_sources = list(suite.get("entry_trigger_sources", [])) if isinstance(suite, dict) else []
+
         # Defense-in-depth guard: never execute unapproved plans
         if (
             not plan.approved
@@ -78,6 +84,36 @@ def make_execution_node(
                         node="execution_node",
                         status=NodeStatus.SKIPPED,
                         summary=order.summary,
+                    )
+                ],
+            }
+
+        # Require candlestick / BOS / ORB entry trigger confirmation when 32-strategy suite is active
+        if isinstance(suite, dict) and cfg.require_execution_entry_trigger and not trigger_confirmed:
+            order = ExecutionOrder(
+                action=TradeAction.HOLD,
+                order_type=OrderType.NONE,
+                symbol=symbol,
+                idempotency_key=idem_key,
+                mode="live" if adapter.is_live else "dry-run",
+                broker_provider=adapter.provider_name,
+                broker_status="NO_TRADE",
+                broker_response={"reason": "No candlestick/BOS/ORB entry trigger confirmed."},
+                summary="Execution skipped: awaiting candlestick_patterns / BOS / ORB entry trigger.",
+            )
+            return {
+                "execution_order": order.model_dump(mode="json"),
+                "final_status": RunStatus.NO_TRADE.value,
+                "audit_log": [
+                    make_audit_entry(
+                        node="execution_node",
+                        status=NodeStatus.SKIPPED,
+                        summary=order.summary,
+                        details={
+                            "entry_trigger_confirmed": False,
+                            "entry_trigger_sources": trigger_sources,
+                            **({"strategy_bucket": bucket} if bucket is not None else {}),
+                        },
                     )
                 ],
             }
@@ -123,6 +159,18 @@ def make_execution_node(
                 else f"REJECTED [{result.broker_provider}]: {result.raw_response}"
             ),
         )
+        details: dict[str, Any] = {
+            "mode": order.mode,
+            "broker_provider": order.broker_provider,
+            "broker_order_id": order.broker_order_id,
+            "broker_status": order.broker_status,
+            "idempotency_key": order.idempotency_key,
+            "slippage_pips": order.slippage_pips,
+            "entry_trigger_confirmed": trigger_confirmed,
+            "entry_trigger_sources": trigger_sources,
+        }
+        if bucket is not None:
+            details["strategy_bucket"] = bucket
         return {
             "execution_order": order.model_dump(mode="json"),
             "final_status": final_status.value,
@@ -131,14 +179,7 @@ def make_execution_node(
                     node="execution_node",
                     status=NodeStatus.OK if executed else NodeStatus.ERROR,
                     summary=order.summary,
-                    details={
-                        "mode": order.mode,
-                        "broker_provider": order.broker_provider,
-                        "broker_order_id": order.broker_order_id,
-                        "broker_status": order.broker_status,
-                        "idempotency_key": order.idempotency_key,
-                        "slippage_pips": order.slippage_pips,
-                    },
+                    details=details,
                 )
             ],
         }

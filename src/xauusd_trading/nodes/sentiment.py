@@ -9,6 +9,7 @@ from xauusd_trading.llm import StructuredAgentLLM, get_structured_llm
 from xauusd_trading.prompts import SENTIMENT_AGENT_SYSTEM_PROMPT
 from xauusd_trading.resilience import make_audit_entry, with_timeout_and_retry
 from xauusd_trading.schemas import NodeStatus, SentimentReport, TradingState
+from xauusd_trading.strategies import extract_agent_strategy_summary
 
 
 def make_sentiment_node(
@@ -20,7 +21,7 @@ def make_sentiment_node(
 
     @with_timeout_and_retry("sentiment_node", settings=cfg)
     async def sentiment_node(state: TradingState) -> dict[str, Any]:
-        payload = {
+        payload: dict[str, Any] = {
             "symbol": state.get("symbol", cfg.symbol),
             "timestamp_utc": state["timestamp_utc"],
             "market_context": state.get("market_context", {}),
@@ -37,12 +38,25 @@ def make_sentiment_node(
                 },
             ),
         }
+        bucket = extract_agent_strategy_summary(state.get("strategy_suite"), "Sentiment Agent")
+        if bucket is not None:
+            payload["strategy_bucket"] = bucket
         report = await client.invoke_structured(
             node_name="sentiment_node",
             system_prompt=SENTIMENT_AGENT_SYSTEM_PROMPT,
             payload=payload,
             schema=SentimentReport,
         )
+        details: dict[str, Any] = {
+            "directional_bias": report.directional_bias.value,
+            "macro_news_sentiment_score": report.macro_news_sentiment_score,
+            "confidence": report.confidence,
+            "dxy_correlation_bias": report.dxy_correlation_bias.value,
+            "us10y_real_yield_trend": report.us10y_real_yield_trend,
+            "geopolitical_safe_haven_flag": report.geopolitical_safe_haven_flag,
+        }
+        if bucket is not None:
+            details["strategy_bucket"] = bucket
         return {
             "sentiment_report": report.model_dump(mode="json"),
             "audit_log": [
@@ -50,14 +64,7 @@ def make_sentiment_node(
                     node="sentiment_node",
                     status=NodeStatus.OK,
                     summary=report.summary,
-                    details={
-                        "directional_bias": report.directional_bias.value,
-                        "macro_news_sentiment_score": report.macro_news_sentiment_score,
-                        "confidence": report.confidence,
-                        "dxy_correlation_bias": report.dxy_correlation_bias.value,
-                        "us10y_real_yield_trend": report.us10y_real_yield_trend,
-                        "geopolitical_safe_haven_flag": report.geopolitical_safe_haven_flag,
-                    },
+                    details=details,
                 )
             ],
         }

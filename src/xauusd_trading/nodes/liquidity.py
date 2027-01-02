@@ -9,6 +9,7 @@ from xauusd_trading.llm import StructuredAgentLLM, get_structured_llm
 from xauusd_trading.prompts import LIQUIDITY_AGENT_SYSTEM_PROMPT
 from xauusd_trading.resilience import make_audit_entry, with_timeout_and_retry
 from xauusd_trading.schemas import LiquidityReport, NodeStatus, TradingState
+from xauusd_trading.strategies import extract_agent_strategy_summary
 
 
 def make_liquidity_node(
@@ -28,6 +29,9 @@ def make_liquidity_node(
         }
         if "liquidity_signals" in state:
             payload["liquidity_signals"] = state["liquidity_signals"]
+        bucket = extract_agent_strategy_summary(state.get("strategy_suite"), "Liquidity Agent")
+        if bucket is not None:
+            payload["strategy_bucket"] = bucket
 
         report = await client.invoke_structured(
             node_name="liquidity_node",
@@ -36,6 +40,15 @@ def make_liquidity_node(
             schema=LiquidityReport,
         )
         status = NodeStatus.WARNING if report.active_unconfirmed_stop_hunt else NodeStatus.OK
+        details: dict[str, Any] = {
+            "liquidity_bias": report.liquidity_bias.value,
+            "stop_hunt_probability": report.stop_hunt_probability,
+            "active_unconfirmed_stop_hunt": report.active_unconfirmed_stop_hunt,
+            "bsl_count": len(report.bsl_pools),
+            "ssl_count": len(report.ssl_pools),
+        }
+        if bucket is not None:
+            details["strategy_bucket"] = bucket
         return {
             "liquidity_report": report.model_dump(mode="json"),
             "audit_log": [
@@ -43,13 +56,7 @@ def make_liquidity_node(
                     node="liquidity_node",
                     status=status,
                     summary=report.summary,
-                    details={
-                        "liquidity_bias": report.liquidity_bias.value,
-                        "stop_hunt_probability": report.stop_hunt_probability,
-                        "active_unconfirmed_stop_hunt": report.active_unconfirmed_stop_hunt,
-                        "bsl_count": len(report.bsl_pools),
-                        "ssl_count": len(report.ssl_pools),
-                    },
+                    details=details,
                 )
             ],
         }

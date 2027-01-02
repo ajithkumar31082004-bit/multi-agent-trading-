@@ -20,6 +20,24 @@ from xauusd_trading.schemas import (
     TradingState,
     utc_now_iso,
 )
+from xauusd_trading.strategies import (
+    InstitutionalStrategyRegistry,
+    OHLCVBar,
+    extract_agent_strategy_summary,
+)
+
+
+def _pick_suite_candles(candle_history: dict[str, list[dict[str, Any]]] | None) -> tuple[str, list[OHLCVBar]] | None:
+    if not isinstance(candle_history, dict):
+        return None
+    for tf in ("M15", "H1", "H4", "D1"):
+        raw = candle_history.get(tf)
+        if raw and len(raw) >= 12:
+            return tf, [OHLCVBar.model_validate(b) for b in raw]
+    for tf, raw in candle_history.items():
+        if raw and len(raw) >= 12:
+            return tf, [OHLCVBar.model_validate(b) for b in raw]
+    return None
 
 
 def make_market_scanner_node(
@@ -28,6 +46,10 @@ def make_market_scanner_node(
 ):
     cfg = settings or get_settings()
     client = llm or get_structured_llm(cfg)
+    suite_registry = InstitutionalStrategyRegistry(
+        overrides_json=cfg.strategy_overrides_json,
+        moon_phases_weight=cfg.moon_phases_weight,
+    )
 
     @with_timeout_and_retry("market_scanner_node", settings=cfg)
     async def market_scanner_node(state: TradingState) -> dict[str, Any]:
@@ -75,12 +97,42 @@ def make_market_scanner_node(
             }
         )
 
+        suite_payload: dict[str, Any] | None = state.get("strategy_suite")
+        picked = _pick_suite_candles(state.get("candle_history"))
+        if picked is not None and cfg.enable_multi_strategy:
+            tf_name, bars = picked
+            suite_snap = suite_registry.evaluate(
+                bars,
+                context={
+                    "market_context": report.model_dump(mode="json"),
+                    "macro_inputs": state.get("macro_inputs", {}),
+                    "timeframe": tf_name,
+                },
+                timeframe=tf_name,
+                timestamp_utc=state["timestamp_utc"],
+            )
+            suite_payload = suite_snap.to_compact_ws_payload()
+
         status = (
             NodeStatus.WARNING
             if (report.news_blackout_active or report.spread_pips > cfg.max_spread_pips or age_det > cfg.stale_data_seconds)
             else NodeStatus.OK
         )
-        return {
+        details: dict[str, Any] = {
+            "session": report.session.value,
+            "spread_pips": report.spread_pips,
+            "volatility_regime": report.volatility_regime.value,
+            "news_blackout_active": report.news_blackout_active,
+            "data_freshness_seconds": report.data_freshness_seconds,
+        }
+        if suite_payload is not None:
+            details["active_regime"] = suite_payload.get("active_regime")
+            details["adr_exhaustion_warning"] = suite_payload.get("adr_exhaustion_warning")
+            bucket = extract_agent_strategy_summary(suite_payload, "Market Scanner")
+            if bucket is not None:
+                details["strategy_bucket"] = bucket
+
+        result: dict[str, Any] = {
             "reference_now_utc": ref_now,
             "market_context": report.model_dump(mode="json"),
             "audit_log": [
@@ -88,15 +140,12 @@ def make_market_scanner_node(
                     node="market_scanner_node",
                     status=status,
                     summary=report.summary,
-                    details={
-                        "session": report.session.value,
-                        "spread_pips": report.spread_pips,
-                        "volatility_regime": report.volatility_regime.value,
-                        "news_blackout_active": report.news_blackout_active,
-                        "data_freshness_seconds": report.data_freshness_seconds,
-                    },
+                    details=details,
                 )
             ],
         }
+        if suite_payload is not None:
+            result["strategy_suite"] = suite_payload
+        return result
 
     return market_scanner_node

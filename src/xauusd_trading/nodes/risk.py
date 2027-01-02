@@ -62,6 +62,17 @@ def make_risk_node(
             schema=RiskPlan,
         )
 
+        mc = state.get("market_context") or {}
+        nearest_news_min = mc.get("minutes_to_nearest_high_impact")
+        near_news = (
+            isinstance(nearest_news_min, (int, float))
+            and cfg.news_blackout_minutes < nearest_news_min <= cfg.near_news_risk_reduction_minutes
+        )
+        risk_multiplier = cfg.near_news_risk_multiplier if near_news else 1.0
+        suite = state.get("strategy_suite") or {}
+        raw_anchor = suite.get("structural_sl_anchor")
+        structural_anchor = float(raw_anchor) if isinstance(raw_anchor, (int, float)) else None
+
         # Deterministic ground-truth override: LLM arithmetic can NEVER bypass hard risk limits
         hard_plan = compute_deterministic_risk_plan(
             action=setup.action,
@@ -71,6 +82,8 @@ def make_risk_node(
             m15_atr_14=m15_atr,
             account=account,
             settings=cfg,
+            risk_multiplier=risk_multiplier,
+            structural_sl_anchor=structural_anchor,
         )
 
         # If the LLM was more conservative (rejected when math approved), honor the stricter decision
@@ -87,14 +100,18 @@ def make_risk_node(
             final_plan = hard_plan
 
         status = NodeStatus.OK if final_plan.approved else NodeStatus.VETOED
+        details = build_risk_summary_dict(final_plan, cfg)
+        details["risk_multiplier"] = risk_multiplier
+        details["near_news_reduced"] = near_news
+        details["structural_sl_anchor"] = structural_anchor
         return {
             "risk_plan": final_plan.model_dump(mode="json"),
             "audit_log": [
                 make_audit_entry(
                     node="risk_node",
                     status=status,
-                    summary=final_plan.summary,
-                    details=build_risk_summary_dict(final_plan, cfg),
+                    summary=final_plan.summary + (" [50% near-news risk reduction]" if near_news and final_plan.approved else ""),
+                    details=details,
                 )
             ],
         }

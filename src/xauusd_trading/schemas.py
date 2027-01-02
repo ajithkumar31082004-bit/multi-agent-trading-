@@ -429,6 +429,7 @@ class TradingState(TypedDict, total=False):
     technical_override: dict[str, Any]
     candle_history: dict[str, list[dict[str, Any]]]
     strategy_registry: dict[str, Any]
+    strategy_suite: dict[str, Any]
 
     market_context: dict[str, Any]
     liquidity_report: dict[str, Any]
@@ -451,6 +452,7 @@ class TradingStateModel(BaseModel):
     symbol: Literal["XAU/USD"] = "XAU/USD"
     timestamp_utc: str
     timeframe_data: dict[str, TimeframeSnapshot]
+    strategy_suite: dict[str, Any] | None = None
     market_context: MarketContext | None = None
     liquidity_report: LiquidityReport | None = None
     technical_report: TechnicalReport | None = None

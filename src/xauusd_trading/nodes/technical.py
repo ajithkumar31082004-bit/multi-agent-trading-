@@ -21,6 +21,7 @@ from xauusd_trading.strategies import (
     OHLCVBar,
     StrategyRegistry,
     evaluate_multi_strategy,
+    extract_agent_strategy_summary,
     load_registry,
 )
 
@@ -80,6 +81,10 @@ def make_technical_node(
                 )
                 payload["multi_strategy_selection"] = selection.model_dump(mode="json")
 
+        bucket = extract_agent_strategy_summary(state.get("strategy_suite"), "Technical Agent")
+        if bucket is not None:
+            payload["strategy_bucket"] = bucket
+
         report = await client.invoke_structured(
             node_name="technical_node",
             system_prompt=TECHNICAL_AGENT_SYSTEM_PROMPT,
@@ -126,6 +131,18 @@ def make_technical_node(
                     }
                 )
 
+        details: dict[str, Any] = {
+            "overall_bias": report.overall_bias.value,
+            "confidence": report.confidence,
+            "action": report.proposed_setup.action.value,
+            "selected_strategy": report.selected_strategy,
+            "entry": report.proposed_setup.entry_price,
+            "stop_loss": report.proposed_setup.stop_loss,
+            "take_profit": report.proposed_setup.take_profit,
+            "expected_rr": report.proposed_setup.expected_rr,
+        }
+        if bucket is not None:
+            details["strategy_bucket"] = bucket
         return {
             "technical_report": report.model_dump(mode="json"),
             "audit_log": [
@@ -133,16 +150,7 @@ def make_technical_node(
                     node="technical_node",
                     status=NodeStatus.OK,
                     summary=report.summary,
-                    details={
-                        "overall_bias": report.overall_bias.value,
-                        "confidence": report.confidence,
-                        "action": report.proposed_setup.action.value,
-                        "selected_strategy": report.selected_strategy,
-                        "entry": report.proposed_setup.entry_price,
-                        "stop_loss": report.proposed_setup.stop_loss,
-                        "take_profit": report.proposed_setup.take_profit,
-                        "expected_rr": report.proposed_setup.expected_rr,
-                    },
+                    details=details,
                 )
             ],
         }

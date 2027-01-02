@@ -5,6 +5,7 @@ import { AgentGrid } from "./components/AgentGrid";
 import { AuditLog } from "./components/AuditLog";
 import { HeaderBar } from "./components/HeaderBar";
 import { OrderFeed } from "./components/OrderFeed";
+import { StrategyMatrix } from "./components/StrategyMatrix";
 import { VetoGateBanner } from "./components/VetoGateBanner";
 import { useTradingSocket } from "./hooks/useTradingSocket";
 
@@ -28,6 +29,7 @@ export function App() {
     riskPlan,
     marketTick,
     feedHealth,
+    strategySuite,
     wsLatencyMs,
     lastTickAgeMs,
     reconnectAttempt,
@@ -47,6 +49,19 @@ export function App() {
       feedHealth,
       vetoGate,
       riskPlan,
+      strategySuiteSummary: strategySuite
+        ? {
+            timeframe: strategySuite.timeframe,
+            active_regime: strategySuite.active_regime,
+            dominant_direction: strategySuite.dominant_direction,
+            confluence_score: strategySuite.confluence_score,
+            agreeing_ab_count: strategySuite.agreeing_ab_count,
+            signal_count: strategySuite.signals.length,
+            adr_exhaustion_warning: strategySuite.adr_exhaustion_warning,
+            anti_overload_blocked: strategySuite.anti_overload_blocked,
+            sr_trap_penalized: strategySuite.sr_trap_penalized,
+          }
+        : null,
       agents,
       latestExecutionOrder:
         executionOrders.length > 0 ? executionOrders[executionOrders.length - 1] : null,
@@ -60,6 +75,7 @@ export function App() {
       feedHealth,
       vetoGate,
       riskPlan,
+      strategySuite,
       agents,
       executionOrders,
       auditEvents.length,
@@ -128,6 +144,7 @@ export function App() {
           marketTick={marketTick}
           executionOrders={executionOrders}
           riskPlan={riskPlan}
+          strategySuite={strategySuite}
           selectedAgentId={selectedAgentId}
           onSelectAgent={setSelectedAgentId}
           mockMode={mockMode}
@@ -143,6 +160,8 @@ export function App() {
           onSelectAgent={setSelectedAgentId}
           calmMode={calmMode}
         />
+
+        <StrategyMatrix strategySuite={strategySuite} />
 
         <OrderFeed orders={executionOrders} />
 

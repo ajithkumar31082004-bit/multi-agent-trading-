@@ -150,12 +150,15 @@ def compute_deterministic_risk_plan(
     m15_atr_14: float,
     account: AccountState,
     settings: Settings,
+    risk_multiplier: float = 1.0,
+    structural_sl_anchor: float | None = None,
 ) -> RiskPlan:
-    """Compute a hard-enforced RiskPlan with ATR-adjusted SL buffer and floored lot sizing."""
+    """Compute a hard-enforced RiskPlan with structural anchoring, ATR buffer, and floored lot sizing."""
     dd_used = round(account.daily_drawdown_pct, 4)
     dd_remaining = round(max(0.0, settings.max_daily_drawdown_pct - dd_used), 4)
     exposure_ok = account.open_xauusd_positions < settings.max_concurrent_positions
     rejection_reasons: list[str] = []
+    clamped_mult = max(0.0, min(1.0, risk_multiplier))
 
     if action == TradeAction.HOLD:
         return RiskPlan(
@@ -178,14 +181,25 @@ def compute_deterministic_risk_plan(
             f"Max concurrent XAU/USD positions reached ({account.open_xauusd_positions} >= {settings.max_concurrent_positions})."
         )
 
+    # Anchor base SL beyond nearest valid structural invalidation (Order Block / Sweep / Fib / S&R)
+    base_sl = raw_stop_loss
+    if structural_sl_anchor is not None and entry_price is not None:
+        max_anchor_dist = max(4.0 * max(m15_atr_14, 1.0), 12.0)
+        if action == TradeAction.BUY and structural_sl_anchor < entry_price:
+            if (entry_price - structural_sl_anchor) <= max_anchor_dist:
+                base_sl = min(raw_stop_loss, structural_sl_anchor) if raw_stop_loss is not None else structural_sl_anchor
+        elif action == TradeAction.SELL and structural_sl_anchor > entry_price:
+            if (structural_sl_anchor - entry_price) <= max_anchor_dist:
+                base_sl = max(raw_stop_loss, structural_sl_anchor) if raw_stop_loss is not None else structural_sl_anchor
+
     # Apply ATR-14 SL buffer away from entry price so normal noise doesn't wick out stops
     atr_buffer = round(max(0.0, m15_atr_14) * settings.atr_sl_buffer_multiplier, 2)
-    adjusted_sl = raw_stop_loss
-    if raw_stop_loss is not None and entry_price is not None:
+    adjusted_sl = base_sl
+    if base_sl is not None and entry_price is not None:
         if action == TradeAction.BUY:
-            adjusted_sl = round(raw_stop_loss - atr_buffer, 2)
+            adjusted_sl = round(base_sl - atr_buffer, 2)
         elif action == TradeAction.SELL:
-            adjusted_sl = round(raw_stop_loss + atr_buffer, 2)
+            adjusted_sl = round(base_sl + atr_buffer, 2)
 
     sl_tp_ok, geom_reasons = validate_sl_tp_geometry(action, entry_price, adjusted_sl, take_profit)
     if not sl_tp_ok:
@@ -215,8 +229,10 @@ def compute_deterministic_risk_plan(
             f"R:R ratio {rr_ratio:.2f} below minimum {settings.min_risk_reward_ratio:.2f} after ATR buffer."
         )
 
-    # Cap risk budget by remaining daily drawdown headroom so one trade can't breach 3% daily cap
-    effective_risk_pct = min(settings.max_risk_per_trade_pct, dd_remaining)
+    # Cap risk budget by multiplier (e.g. 50% near high-impact news) & remaining daily drawdown
+    # Never uses martingale or grid scaling: strictly capped at <= settings.max_risk_per_trade_pct.
+    capped_max_risk_pct = settings.max_risk_per_trade_pct * clamped_mult
+    effective_risk_pct = min(capped_max_risk_pct, dd_remaining)
     max_risk_usd = account.equity_usd * (effective_risk_pct / 100.0)
     risk_per_lot_usd = sl_distance * settings.contract_size_oz
 
@@ -233,9 +249,9 @@ def compute_deterministic_risk_plan(
     actual_risk_usd = round(lot_size * risk_per_lot_usd, 2)
     actual_risk_pct = round((actual_risk_usd / account.equity_usd) * 100.0, 4) if account.equity_usd > 0 else 0.0
 
-    if actual_risk_pct > settings.max_risk_per_trade_pct + 1e-6:
+    if actual_risk_pct > capped_max_risk_pct + 1e-6:
         rejection_reasons.append(
-            f"Computed risk {actual_risk_pct:.2f}% exceeds max {settings.max_risk_per_trade_pct:.2f}%."
+            f"Computed risk {actual_risk_pct:.2f}% exceeds effective max {capped_max_risk_pct:.2f}%."
         )
 
     approved = len(rejection_reasons) == 0

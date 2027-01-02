@@ -8,6 +8,7 @@ import {
   type ExecutionOrderState,
   type FeedHealth,
   type MarketTick,
+  type StrategySuiteState,
   type TradingWsMessage,
   type VetoGateState,
 } from "../types/trading";
@@ -33,6 +34,7 @@ export interface UseTradingSocketResult {
   riskPlan: Record<string, unknown> | null;
   marketTick: MarketTick | null;
   feedHealth: FeedHealth | null;
+  strategySuite: StrategySuiteState | null;
   wsLatencyMs: number | null;
   lastTickAgeMs: number | null;
   reconnectAttempt: number;
@@ -77,6 +79,7 @@ export function useTradingSocket(): UseTradingSocketResult {
   const [riskPlan, setRiskPlan] = useState<Record<string, unknown> | null>(null);
   const [marketTick, setMarketTick] = useState<MarketTick | null>(null);
   const [feedHealth, setFeedHealth] = useState<FeedHealth | null>(null);
+  const [strategySuite, setStrategySuite] = useState<StrategySuiteState | null>(null);
   const [wsLatencyMs, setWsLatencyMs] = useState<number | null>(null);
   const [lastTickAgeMs, setLastTickAgeMs] = useState<number | null>(null);
   const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
@@ -143,6 +146,12 @@ export function useTradingSocket(): UseTradingSocketResult {
             setLastTickAgeMs(null);
           }
           setFeedHealth(msg.feedHealth ?? null);
+          if (msg.strategySuite !== undefined) {
+            setStrategySuite(msg.strategySuite ?? null);
+          }
+          break;
+        case "strategy_update":
+          setStrategySuite(msg.strategySuite);
           break;
         case "agent_update":
           setAgents((prev) => {
@@ -326,6 +335,7 @@ export function useTradingSocket(): UseTradingSocketResult {
     riskPlan,
     marketTick,
     feedHealth,
+    strategySuite,
     wsLatencyMs,
     lastTickAgeMs,
     reconnectAttempt,

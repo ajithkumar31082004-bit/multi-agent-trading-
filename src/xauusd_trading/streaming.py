@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -35,6 +36,11 @@ from xauusd_trading.graph import build_trading_graph, get_run_config, managed_ch
 from xauusd_trading.mocks import build_scenarios
 from xauusd_trading.persistence import SupabaseAsyncWriter
 from xauusd_trading.schemas import TradingState
+from xauusd_trading.strategies import (
+    InstitutionalStrategyRegistry,
+    OHLCVBar,
+    StrategySuiteSnapshot,
+)
 
 DASHBOARD_NODES = {
     "market_scanner_node",
@@ -78,6 +84,46 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _synthesize_m15_bars(
+    anchor_price: float = 2684.4,
+    count: int = 96,
+    *,
+    drift: float = 0.08,
+    end_dt: datetime | None = None,
+) -> list[OHLCVBar]:
+    """Build deterministic M15 bars anchored at `anchor_price` for telemetry before live candles arrive."""
+    ref_end = end_dt or datetime(2027, 1, 2, 13, 30, 0, tzinfo=timezone.utc)
+    start = ref_end - timedelta(minutes=15 * (count - 1))
+    bars: list[OHLCVBar] = []
+    p = anchor_price - drift * count * 0.5
+    for i in range(count):
+        ts = (start + timedelta(minutes=15 * i)).isoformat()
+        wave = math.sin(i * 0.28) * 1.15
+        delta = drift + wave * 0.35 + (0.65 if i % 6 == 2 else -0.45 if i % 7 == 0 else 0.12)
+        o = round(p, 2)
+        c = round(o + delta, 2)
+        wick_up = 1.15 + (0.9 if i % 11 == 0 else 0.35)
+        wick_dn = 1.05 + (0.95 if i % 9 == 0 else 0.30)
+        h = round(max(o, c) + wick_up, 2)
+        l = round(min(o, c) - wick_dn, 2)
+        vol = round(1150.0 + (i % 8) * 180.0 + (620.0 if i == count - 1 else 0.0), 1)
+        bars.append(OHLCVBar(timestamp=ts, open=o, high=h, low=l, close=c, volume=vol))
+        p = c
+    # Re-anchor final close cleanly at requested spot price
+    shift = anchor_price - bars[-1].close
+    return [
+        OHLCVBar(
+            timestamp=b.timestamp,
+            open=round(b.open + shift, 2),
+            high=round(b.high + shift, 2),
+            low=round(b.low + shift, 2),
+            close=round(b.close + shift, 2),
+            volume=b.volume,
+        )
+        for b in bars
+    ]
+
+
 def _extract_safe_snapshot(output: Any) -> dict[str, Any]:
     if not isinstance(output, dict):
         return {}
@@ -89,6 +135,7 @@ def _extract_safe_snapshot(output: Any) -> dict[str, Any]:
         "veto_gate_result",
         "risk_plan",
         "execution_order",
+        "strategy_suite",
         "final_status",
         "audit_log",
     }
@@ -185,6 +232,15 @@ class TradingBroadcastHub:
         self.latest_risk_plan: dict[str, Any] | None = None
         self.latest_tick: MarketTick | None = None
         self.feed_health = FeedHealth(provider="NONE", connected=False)
+        self.suite_registry = InstitutionalStrategyRegistry(
+            overrides_json=settings.strategy_overrides_json,
+            moon_phases_weight=settings.moon_phases_weight,
+        )
+        self._m15_bars: list[OHLCVBar] = _synthesize_m15_bars()
+        self._tick_recalc_counter = 0
+        self.strategy_suite: dict[str, Any] = self.suite_registry.evaluate(
+            self._m15_bars, timeframe="M15"
+        ).to_compact_ws_payload()
         self.agents: dict[str, dict[str, Any]] = {
             meta["id"]: {
                 "id": meta["id"],
@@ -217,6 +273,8 @@ class TradingBroadcastHub:
             "riskPlan": self.latest_risk_plan,
             "marketTick": self.latest_tick.model_dump(mode="json") if self.latest_tick else None,
             "feedHealth": self.feed_health.model_dump(mode="json"),
+            "strategySuite": self.strategy_suite,
+            "strategySignals": self.strategy_suite.get("signals", []),
         }
 
     async def register(self, ws: WebSocket) -> None:
@@ -239,8 +297,35 @@ class TradingBroadcastHub:
         for ws in stale:
             self._clients.discard(ws)
 
+    async def publish_strategy_update(self, suite: dict[str, Any]) -> None:
+        self.strategy_suite = suite
+        await self.broadcast(
+            {
+                "type": "strategy_update",
+                "strategySuite": suite,
+                "strategySignals": suite.get("signals", []),
+            }
+        )
+
     async def publish_tick(self, tick: MarketTick) -> None:
         self.latest_tick = tick
+        mid = round((tick.bid + tick.ask) / 2.0, 2)
+        if self._m15_bars:
+            last = self._m15_bars[-1]
+            self._m15_bars[-1] = OHLCVBar(
+                timestamp=tick.timestamp,
+                open=last.open,
+                high=max(last.high, mid),
+                low=min(last.low, mid),
+                close=mid,
+                volume=round(last.volume + 12.0, 1),
+            )
+            self._tick_recalc_counter += 1
+            if self._tick_recalc_counter % 5 == 0:
+                refreshed = self.suite_registry.evaluate(
+                    self._m15_bars, timeframe="M15", timestamp_utc=tick.timestamp
+                ).to_compact_ws_payload()
+                await self.publish_strategy_update(refreshed)
         await self.broadcast({"type": "market_tick", "tick": tick.model_dump(mode="json")})
 
     async def publish_agent_update(self, agent: dict[str, Any]) -> None:
@@ -322,6 +407,8 @@ class TradingBroadcastHub:
                 mc = p["market_context"]
                 status = "VETOED" if mc.get("news_blackout_active") or mc.get("spread_status") == "spike" else "APPROVED"
                 summary = mc.get("summary", summary)
+                if "strategy_suite" in p and isinstance(p["strategy_suite"], dict):
+                    await self.publish_strategy_update(p["strategy_suite"])
             elif node == "liquidity_node" and "liquidity_report" in p:
                 lr = p["liquidity_report"]
                 if lr.get("active_unconfirmed_stop_hunt"):
@@ -386,12 +473,24 @@ class TradingBroadcastHub:
                     "updatedAt": now_ts,
                 }
             )
+            audit_payload = {k: v for k, v in p.items() if k != "strategy_suite"}
+            if "strategy_suite" in p and isinstance(p["strategy_suite"], dict):
+                try:
+                    audit_payload["strategy_suite_summary"] = StrategySuiteSnapshot.model_validate(
+                        p["strategy_suite"]
+                    ).to_audit_summary()
+                except Exception:
+                    audit_payload["strategy_suite_summary"] = {
+                        "active_regime": p["strategy_suite"].get("active_regime"),
+                        "dominant_direction": p["strategy_suite"].get("dominant_direction"),
+                        "weighted_confidence": p["strategy_suite"].get("weighted_confidence"),
+                    }
             await self.publish_audit_event(
                 source=node,
                 severity="VETO" if status == "VETOED" else "INFO",
                 event_type=ev.event_type.upper(),
                 summary=summary,
-                payload=p,
+                payload=audit_payload,
             )
             return
 
@@ -587,6 +686,7 @@ def create_streaming_app(
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        suite = hub.strategy_suite or {}
         return {
             "status": "ok",
             "symbol": cfg.symbol,
@@ -597,6 +697,17 @@ def create_streaming_app(
             "feed_health": feed.health().model_dump(mode="json") if feed else hub.feed_health.model_dump(mode="json"),
             "supabase_enabled": writer.enabled,
             "macro_enrichment": enricher.status(),
+            "strategy_engine": {
+                "count": len(suite.get("signals", [])),
+                "active_regime": suite.get("active_regime"),
+                "dominant_direction": suite.get("dominant_direction"),
+                "confluence_score": suite.get("confluence_score"),
+                "weighted_confidence": suite.get("weighted_confidence"),
+                "agreeing_ab_count": suite.get("agreeing_ab_count"),
+                "anti_overload_blocked": suite.get("anti_overload_blocked"),
+                "adr_exhaustion_warning": suite.get("adr_exhaustion_warning"),
+                "sr_trap_penalized": suite.get("sr_trap_penalized"),
+            },
             "allowed_origins": allowed_origins,
         }
 
@@ -648,6 +759,18 @@ def create_streaming_app(
                         graph = build_trading_graph(settings=cfg, checkpointer=checkpointer)
                         async for ev in stream_trading_events(graph, state, thread_id=thread_id):
                             await hub.ingest_langgraph_event(ev)
+                    # Refresh 32-strategy telemetry panel to mirror scenario spot & regime
+                    if "strategy_suite" not in state:
+                        m15_close = float(((state.get("timeframe_data") or {}).get("M15") or {}).get("close", 2684.4))
+                        drift = 0.09 if "bullish" in scenario_name else (-0.06 if "spread" in scenario_name else 0.01)
+                        hub._m15_bars = _synthesize_m15_bars(anchor_price=m15_close, drift=drift)
+                        refreshed = hub.suite_registry.evaluate(
+                            hub._m15_bars,
+                            context={"macro_inputs": state.get("macro_inputs", {})},
+                            timeframe="M15",
+                            timestamp_utc=_utc_now(),
+                        ).to_compact_ws_payload()
+                        await hub.publish_strategy_update(refreshed)
                     continue
 
                 # Direct LangGraph run mode (legacy / programmatic API callers)

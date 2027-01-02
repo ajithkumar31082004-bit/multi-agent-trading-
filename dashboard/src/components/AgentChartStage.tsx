@@ -12,6 +12,7 @@ import type {
   AgentState,
   ExecutionOrderState,
   MarketTick,
+  StrategySuiteState,
   VetoGateState,
 } from "../types/trading";
 import {
@@ -31,6 +32,7 @@ interface AgentChartStageProps {
   marketTick: MarketTick | null;
   executionOrders: ExecutionOrderState[];
   riskPlan: Record<string, unknown> | null;
+  strategySuite?: StrategySuiteState | null;
   selectedAgentId: string | null;
   onSelectAgent: (id: string | null) => void;
   mockMode: boolean;
@@ -164,6 +166,7 @@ export function AgentChartStage({
   marketTick,
   executionOrders,
   riskPlan,
+  strategySuite,
   selectedAgentId,
   onSelectAgent,
   mockMode,
@@ -175,6 +178,11 @@ export function AgentChartStage({
   const [localCalmMode, setLocalCalmMode] = useState<boolean>(getPreferredReducedMotion);
   const [followAgents, setFollowAgents] = useState(true);
   const [hoveredAgentId, setHoveredAgentId] = useState<string | null>(null);
+  const [showAsianRange, setShowAsianRange] = useState(true);
+  const [showInstLevels, setShowInstLevels] = useState(true);
+  const [showGoldenPocket, setShowGoldenPocket] = useState(false);
+  const [showFvgOb, setShowFvgOb] = useState(true);
+  const [showVwapBb, setShowVwapBb] = useState(false);
   const lastCandleRollRef = useRef<number>(Date.now());
   const polarityRef = useRef<number>(0.15);
   const lastAppliedTickRef = useRef<MarketTick | null>(null);
@@ -643,6 +651,222 @@ export function AgentChartStage({
             SSL {levels.ssl.toFixed(2)}
           </text>
 
+          {/* Optional Institutional 32-Strategy Overlays */}
+          {(() => {
+            const ov = strategySuite?.overlays;
+            if (!ov) return null;
+            const plotW = CANDLE_ZONE_RIGHT - PAD_LEFT;
+            const inRange = (p: number | null | undefined): p is number =>
+              typeof p === "number" && Number.isFinite(p) && p > 0;
+            return (
+              <g aria-label="Strategy Chart Overlays">
+                {/* 1. Asian Range Box (00–07 UTC) */}
+                {showAsianRange && inRange(ov.asian_high) && inRange(ov.asian_low) && (() => {
+                  const yTop = chart.yForPrice(ov.asian_high);
+                  const yBot = chart.yForPrice(ov.asian_low);
+                  const boxH = Math.max(8, yBot - yTop);
+                  return (
+                    <g>
+                      <rect
+                        x={PAD_LEFT}
+                        y={yTop}
+                        width={Math.min(plotW * 0.44, plotW)}
+                        height={boxH}
+                        rx="3"
+                        fill="#0ea5e9"
+                        fillOpacity="0.09"
+                        stroke="#38bdf8"
+                        strokeOpacity="0.45"
+                        strokeDasharray="4 3"
+                        strokeWidth="1"
+                      />
+                      <text
+                        x={PAD_LEFT + 6}
+                        y={yTop + 11}
+                        fill="#7dd3fc"
+                        fontSize="9"
+                        fontWeight="600"
+                        fontFamily="JetBrains Mono, ui-monospace, monospace"
+                      >
+                        ASIA 00–07 UTC ({ov.asian_low.toFixed(1)}–{ov.asian_high.toFixed(1)})
+                      </text>
+                    </g>
+                  );
+                })()}
+
+                {/* 2. PDH / PDL & Volume POC */}
+                {showInstLevels && (
+                  <g>
+                    {inRange(ov.pdh) && (() => {
+                      const y = chart.yForPrice(ov.pdh);
+                      return (
+                        <g>
+                          <line x1={PAD_LEFT} y1={y} x2={PLOT_RIGHT} y2={y} stroke="#fbbf24" strokeOpacity="0.4" strokeDasharray="6 4" strokeWidth="1" />
+                          <text x={PLOT_RIGHT - 4} y={Math.max(PLOT_TOP + 10, y - 3)} textAnchor="end" fill="#fcd34d" fontSize="9" fontFamily="JetBrains Mono, ui-monospace, monospace">
+                            PDH {ov.pdh.toFixed(1)}
+                          </text>
+                        </g>
+                      );
+                    })()}
+                    {inRange(ov.pdl) && (() => {
+                      const y = chart.yForPrice(ov.pdl);
+                      return (
+                        <g>
+                          <line x1={PAD_LEFT} y1={y} x2={PLOT_RIGHT} y2={y} stroke="#fbbf24" strokeOpacity="0.4" strokeDasharray="6 4" strokeWidth="1" />
+                          <text x={PLOT_RIGHT - 4} y={Math.min(PLOT_BOTTOM - 3, y + 10)} textAnchor="end" fill="#fcd34d" fontSize="9" fontFamily="JetBrains Mono, ui-monospace, monospace">
+                            PDL {ov.pdl.toFixed(1)}
+                          </text>
+                        </g>
+                      );
+                    })()}
+                    {inRange(ov.poc) && (() => {
+                      const y = chart.yForPrice(ov.poc);
+                      return (
+                        <g>
+                          <line x1={PAD_LEFT} y1={y} x2={CANDLE_ZONE_RIGHT} y2={y} stroke="#f59e0b" strokeOpacity="0.55" strokeDasharray="2 3" strokeWidth="1.2" />
+                          <text x={CANDLE_ZONE_RIGHT - 4} y={y - 3} textAnchor="end" fill="#fbbf24" fontSize="9" fontFamily="JetBrains Mono, ui-monospace, monospace">
+                            POC {ov.poc.toFixed(1)}
+                          </text>
+                        </g>
+                      );
+                    })()}
+                  </g>
+                )}
+
+                {/* 3. Fibonacci 0.618–0.65 Golden Pocket */}
+                {showGoldenPocket && inRange(ov.fib_618) && inRange(ov.fib_650) && (() => {
+                  const yA = chart.yForPrice(ov.fib_618);
+                  const yB = chart.yForPrice(ov.fib_650);
+                  const top = Math.min(yA, yB);
+                  const h = Math.max(8, Math.abs(yB - yA));
+                  return (
+                    <g>
+                      <rect x={PAD_LEFT + plotW * 0.25} y={top} width={plotW * 0.75} height={h} fill="#f59e0b" fillOpacity="0.14" stroke="#f59e0b" strokeOpacity="0.55" strokeWidth="1" />
+                      <text x={CANDLE_ZONE_RIGHT - 6} y={top + h / 2 + 3} textAnchor="end" fill="#fde68a" fontSize="9" fontWeight="600" fontFamily="JetBrains Mono, ui-monospace, monospace">
+                        0.618–0.65 GP ({ov.fib_618.toFixed(1)})
+                      </text>
+                      {inRange(ov.fib_500) && (
+                        <line x1={PAD_LEFT + plotW * 0.25} y1={chart.yForPrice(ov.fib_500)} x2={CANDLE_ZONE_RIGHT} y2={chart.yForPrice(ov.fib_500)} stroke="#fbbf24" strokeOpacity="0.3" strokeDasharray="3 4" strokeWidth="1" />
+                      )}
+                      {inRange(ov.fib_382) && (
+                        <line x1={PAD_LEFT + plotW * 0.25} y1={chart.yForPrice(ov.fib_382)} x2={CANDLE_ZONE_RIGHT} y2={chart.yForPrice(ov.fib_382)} stroke="#fbbf24" strokeOpacity="0.25" strokeDasharray="3 4" strokeWidth="1" />
+                      )}
+                    </g>
+                  );
+                })()}
+
+                {/* 4. FVG / Order Block Zones */}
+                {showFvgOb && (
+                  <g>
+                    {inRange(ov.ob_low) && inRange(ov.ob_high) && (() => {
+                      const yTop = chart.yForPrice(ov.ob_high);
+                      const yBot = chart.yForPrice(ov.ob_low);
+                      const isShort = ov.ob_direction === "SHORT";
+                      return (
+                        <g>
+                          <rect
+                            x={PAD_LEFT + plotW * 0.45}
+                            y={yTop}
+                            width={plotW * 0.55}
+                            height={Math.max(10, yBot - yTop)}
+                            fill={isShort ? "#f43f5e" : "#10b981"}
+                            fillOpacity="0.11"
+                            stroke={isShort ? "#fb7185" : "#34d399"}
+                            strokeOpacity="0.45"
+                            strokeWidth="1"
+                          />
+                          <text
+                            x={PAD_LEFT + plotW * 0.47}
+                            y={yTop + 10}
+                            fill={isShort ? "#fda4af" : "#6ee7b7"}
+                            fontSize="9"
+                            fontWeight="600"
+                            fontFamily="JetBrains Mono, ui-monospace, monospace"
+                          >
+                            {isShort ? "BEAR" : "BULL"} OB
+                          </text>
+                        </g>
+                      );
+                    })()}
+                    {inRange(ov.fvg_low) && inRange(ov.fvg_high) && (() => {
+                      const yTop = chart.yForPrice(ov.fvg_high);
+                      const yBot = chart.yForPrice(ov.fvg_low);
+                      const isShort = ov.fvg_direction === "SHORT";
+                      return (
+                        <g>
+                          <rect
+                            x={PAD_LEFT + plotW * 0.62}
+                            y={yTop}
+                            width={plotW * 0.38}
+                            height={Math.max(8, yBot - yTop)}
+                            fill={isShort ? "#e11d48" : "#14b8a6"}
+                            fillOpacity="0.13"
+                            stroke={isShort ? "#fda4af" : "#2dd4bf"}
+                            strokeOpacity="0.5"
+                            strokeDasharray="3 2"
+                            strokeWidth="1"
+                          />
+                          <text
+                            x={CANDLE_ZONE_RIGHT - 4}
+                            y={yTop + 10}
+                            textAnchor="end"
+                            fill={isShort ? "#fda4af" : "#5eead4"}
+                            fontSize="9"
+                            fontFamily="JetBrains Mono, ui-monospace, monospace"
+                          >
+                            FVG
+                          </text>
+                        </g>
+                      );
+                    })()}
+                  </g>
+                )}
+
+                {/* 5. VWAP & Bollinger Squeeze Band */}
+                {showVwapBb && (
+                  <g>
+                    {inRange(ov.bb_upper) && inRange(ov.bb_lower) && (() => {
+                      const yU = chart.yForPrice(ov.bb_upper);
+                      const yL = chart.yForPrice(ov.bb_lower);
+                      return (
+                        <g>
+                          <rect
+                            x={PAD_LEFT}
+                            y={yU}
+                            width={plotW}
+                            height={Math.max(10, yL - yU)}
+                            fill={ov.bb_squeeze ? "#a855f7" : "#64748b"}
+                            fillOpacity={ov.bb_squeeze ? "0.08" : "0.04"}
+                            stroke={ov.bb_squeeze ? "#c084fc" : "#94a3b8"}
+                            strokeOpacity="0.4"
+                            strokeDasharray="2 3"
+                            strokeWidth="1"
+                          />
+                          {ov.bb_squeeze && (
+                            <text x={PAD_LEFT + 6} y={yU + 10} fill="#d8b4fe" fontSize="9" fontWeight="600" fontFamily="JetBrains Mono, ui-monospace, monospace">
+                              BB SQUEEZE
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })()}
+                    {inRange(ov.vwap) && (() => {
+                      const y = chart.yForPrice(ov.vwap);
+                      return (
+                        <g>
+                          <line x1={PAD_LEFT} y1={y} x2={CANDLE_ZONE_RIGHT} y2={y} stroke="#22d3ee" strokeOpacity="0.8" strokeWidth="1.5" />
+                          <text x={PAD_LEFT + 6} y={y - 3} fill="#67e8f9" fontSize="9" fontWeight="600" fontFamily="JetBrains Mono, ui-monospace, monospace">
+                            VWAP {ov.vwap.toFixed(1)}
+                          </text>
+                        </g>
+                      );
+                    })()}
+                  </g>
+                )}
+              </g>
+            );
+          })()}
+
           {/* Volume Bars */}
           {chart.visible.map((c, i) => {
             const x = chart.xForIndex(i);
@@ -1018,6 +1242,72 @@ export function AgentChartStage({
             <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Follow Agents</span>
           </button>
+
+          {/* Institutional Overlay Toggles */}
+          {strategySuite?.overlays && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:ml-1 sm:border-l sm:border-slate-800 sm:pl-2">
+              <button
+                type="button"
+                onClick={() => setShowAsianRange((v) => !v)}
+                aria-pressed={showAsianRange}
+                className={`rounded border px-2 py-0.5 tabular-mono text-[10px] font-semibold transition ${
+                  showAsianRange
+                    ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
+                    : "border-slate-700/80 bg-slate-900 text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                Asian Box
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowInstLevels((v) => !v)}
+                aria-pressed={showInstLevels}
+                className={`rounded border px-2 py-0.5 tabular-mono text-[10px] font-semibold transition ${
+                  showInstLevels
+                    ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                    : "border-slate-700/80 bg-slate-900 text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                PDH/POC
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowGoldenPocket((v) => !v)}
+                aria-pressed={showGoldenPocket}
+                className={`rounded border px-2 py-0.5 tabular-mono text-[10px] font-semibold transition ${
+                  showGoldenPocket
+                    ? "border-yellow-500/50 bg-yellow-500/15 text-yellow-200"
+                    : "border-slate-700/80 bg-slate-900 text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                0.618 GP
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFvgOb((v) => !v)}
+                aria-pressed={showFvgOb}
+                className={`rounded border px-2 py-0.5 tabular-mono text-[10px] font-semibold transition ${
+                  showFvgOb
+                    ? "border-teal-500/50 bg-teal-500/15 text-teal-300"
+                    : "border-slate-700/80 bg-slate-900 text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                FVG/OB
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowVwapBb((v) => !v)}
+                aria-pressed={showVwapBb}
+                className={`rounded border px-2 py-0.5 tabular-mono text-[10px] font-semibold transition ${
+                  showVwapBb
+                    ? "border-purple-500/50 bg-purple-500/15 text-purple-300"
+                    : "border-slate-700/80 bg-slate-900 text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                VWAP/BB
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="hidden lg:flex items-center gap-3 tabular-mono text-[10px] text-slate-500">

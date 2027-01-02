@@ -5,6 +5,7 @@ import type {
   TradingWsMessage,
   VetoGateState,
 } from "../types/trading";
+import { buildMockStrategySuite } from "./mockStrategySuite";
 
 export interface MockSimulatorHandle {
   stop: () => void;
@@ -110,6 +111,14 @@ export function startMockTradingStream(
     timestamp: new Date().toISOString(),
     source: "MOCK",
   };
+  const initialSuite = buildMockStrategySuite(mid, {
+    regime: "session",
+    bias: "LONG",
+    adrWarning: false,
+    srTrap: false,
+    antiOverload: false,
+    bbSqueeze: true,
+  });
   onMessage({
     type: "snapshot",
     timestamp: new Date().toISOString(),
@@ -180,6 +189,8 @@ export function startMockTradingStream(
       stale_ticks_dropped: 0,
       reconnect_count: 0,
     },
+    strategySuite: initialSuite,
+    strategySignals: initialSuite.signals,
   });
 
   // High-frequency XAU/USD tick emitter (every 700ms with smooth sinusoidal swing waves)
@@ -214,6 +225,8 @@ export function startMockTradingStream(
     const step = cycle % 6;
 
     if (step === 1) {
+      const suite = buildMockStrategySuite(mid, { regime: "session", bias: "LONG", bbSqueeze: true });
+      onMessage({ type: "strategy_update", strategySuite: suite, strategySignals: suite.signals });
       onMessage({
         type: "agent_update",
         agent: {
@@ -240,6 +253,14 @@ export function startMockTradingStream(
         event: makeAudit("market_scanner_node", "INFO", "SCAN_STARTED", "Evaluating London/NY overlap liquidity."),
       });
     } else if (step === 2) {
+      const suite = buildMockStrategySuite(mid, {
+        regime: "ranging",
+        bias: "SHORT",
+        adrWarning: true,
+        srTrap: true,
+        bbSqueeze: false,
+      });
+      onMessage({ type: "strategy_update", strategySuite: suite, strategySignals: suite.signals });
       // Trigger a dramatic Veto Gate halt (Spread Spike / News Blackout)
       const veto: VetoGateState = {
         active: true,
@@ -351,6 +372,8 @@ export function startMockTradingStream(
         ),
       });
     } else if (step === 4) {
+      const suite = buildMockStrategySuite(mid, { regime: "ranging", bias: "NEUTRAL", antiOverload: true });
+      onMessage({ type: "strategy_update", strategySuite: suite, strategySignals: suite.signals });
       // Re-open gate cleanly
       onMessage({
         type: "veto_update",
@@ -378,6 +401,8 @@ export function startMockTradingStream(
         event: makeAudit("veto_gate_node", "INFO", "VETO_CLEARED", "Deterministic Veto Gate PASSED — Execution permitted."),
       });
     } else if (step === 5) {
+      const suite = buildMockStrategySuite(mid, { regime: "breakout", bias: "SHORT", bbSqueeze: true });
+      onMessage({ type: "strategy_update", strategySuite: suite, strategySignals: suite.signals });
       const price = mid.toFixed(2);
       onMessage({
         type: "agent_update",
@@ -401,6 +426,8 @@ export function startMockTradingStream(
         ),
       });
     } else {
+      const suite = buildMockStrategySuite(mid, { regime: "trending", bias: "LONG", bbSqueeze: false });
+      onMessage({ type: "strategy_update", strategySuite: suite, strategySignals: suite.signals });
       const fill = Number(mid.toFixed(2));
       const sl = Number((fill - 8.2).toFixed(2));
       const tp = Number((fill + 21.3).toFixed(2));

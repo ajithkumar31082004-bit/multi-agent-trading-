@@ -103,6 +103,75 @@ export type ConnectionStatus =
   | "CLOSED"
   | "ERROR";
 
+export type StrategyCategory =
+  | "SMC"
+  | "INSTITUTIONAL"
+  | "LEVELS"
+  | "PATTERNS"
+  | "INDICATORS"
+  | "ALT";
+
+export type StrategyTier = "A" | "B" | "C" | "D" | "EXP";
+export type StrategyDirection = "LONG" | "SHORT" | "NEUTRAL";
+export type StrategyRegimeFit = "trending" | "ranging" | "breakout" | "session" | "macro";
+export type MarketRegimeType = "trending" | "ranging" | "breakout" | "session";
+
+export interface StrategySignalItem {
+  name: string;
+  category: StrategyCategory;
+  tier: StrategyTier;
+  regime_fit: StrategyRegimeFit;
+  direction: StrategyDirection;
+  confidence: number;
+  key_levels: Record<string, number>;
+  reason: string;
+  enabled: boolean;
+  weight: number;
+}
+
+export interface ChartOverlays {
+  asian_high?: number | null;
+  asian_low?: number | null;
+  pdh?: number | null;
+  pdl?: number | null;
+  poc?: number | null;
+  weekly_open?: number | null;
+  fib_382?: number | null;
+  fib_500?: number | null;
+  fib_618?: number | null;
+  fib_650?: number | null;
+  fvg_low?: number | null;
+  fvg_high?: number | null;
+  fvg_direction?: "LONG" | "SHORT" | null;
+  ob_low?: number | null;
+  ob_high?: number | null;
+  ob_direction?: "LONG" | "SHORT" | null;
+  vwap?: number | null;
+  bb_upper?: number | null;
+  bb_lower?: number | null;
+  bb_squeeze?: boolean;
+}
+
+export interface StrategySuiteState {
+  timestamp_utc: string;
+  timeframe: string;
+  active_regime: MarketRegimeType;
+  dominant_direction: StrategyDirection;
+  confluence_score: number;
+  weighted_confidence: number;
+  agreeing_ab_count: number;
+  anti_overload_blocked: boolean;
+  adr_exhaustion_warning: boolean;
+  sr_trap_penalized: boolean;
+  entry_trigger_confirmed: boolean;
+  entry_trigger_sources: string[];
+  structural_sl_anchor?: number | null;
+  signals: StrategySignalItem[];
+  overlays: ChartOverlays;
+  agent_buckets?: Record<string, string[]>;
+  summary?: string;
+}
+
 export type TradingWsMessage =
   | {
       type: "snapshot";
@@ -114,6 +183,13 @@ export type TradingWsMessage =
       riskPlan?: Record<string, unknown> | null;
       marketTick?: MarketTick | null;
       feedHealth?: FeedHealth | null;
+      strategySuite?: StrategySuiteState | null;
+      strategySignals?: StrategySignalItem[];
+    }
+  | {
+      type: "strategy_update";
+      strategySuite: StrategySuiteState;
+      strategySignals?: StrategySignalItem[];
     }
   | {
       type: "agent_update";
@@ -267,6 +343,54 @@ export function isExecutionOrderState(value: unknown): value is ExecutionOrderSt
   );
 }
 
+const STRATEGY_CATEGORIES = new Set<string>([
+  "SMC",
+  "INSTITUTIONAL",
+  "LEVELS",
+  "PATTERNS",
+  "INDICATORS",
+  "ALT",
+]);
+const STRATEGY_TIERS = new Set<string>(["A", "B", "C", "D", "EXP"]);
+const STRATEGY_DIRECTIONS = new Set<string>(["LONG", "SHORT", "NEUTRAL"]);
+const MARKET_REGIMES = new Set<string>(["trending", "ranging", "breakout", "session"]);
+
+export function isStrategySignalItem(value: unknown): value is StrategySignalItem {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.name === "string" &&
+    typeof value.category === "string" &&
+    STRATEGY_CATEGORIES.has(value.category) &&
+    typeof value.tier === "string" &&
+    STRATEGY_TIERS.has(value.tier) &&
+    typeof value.regime_fit === "string" &&
+    typeof value.direction === "string" &&
+    STRATEGY_DIRECTIONS.has(value.direction) &&
+    typeof value.confidence === "number" &&
+    Number.isFinite(value.confidence) &&
+    typeof value.reason === "string" &&
+    typeof value.enabled === "boolean" &&
+    typeof value.weight === "number" &&
+    Number.isFinite(value.weight)
+  );
+}
+
+export function isStrategySuiteState(value: unknown): value is StrategySuiteState {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.timestamp_utc === "string" &&
+    typeof value.timeframe === "string" &&
+    typeof value.active_regime === "string" &&
+    MARKET_REGIMES.has(value.active_regime) &&
+    typeof value.dominant_direction === "string" &&
+    STRATEGY_DIRECTIONS.has(value.dominant_direction) &&
+    typeof value.confluence_score === "number" &&
+    Array.isArray(value.signals) &&
+    value.signals.every(isStrategySignalItem) &&
+    isRecord(value.overlays)
+  );
+}
+
 export function parseTradingWsMessage(raw: string): TradingWsMessage | null {
   let parsed: unknown;
   try {
@@ -297,6 +421,12 @@ export function parseTradingWsMessage(raw: string): TradingWsMessage | null {
       const orders = Array.isArray(parsed.executionOrders)
         ? parsed.executionOrders.filter(isExecutionOrderState)
         : [];
+      const suite = isStrategySuiteState(parsed.strategySuite)
+        ? parsed.strategySuite
+        : null;
+      const signals = Array.isArray(parsed.strategySignals)
+        ? parsed.strategySignals.filter(isStrategySignalItem)
+        : undefined;
       return {
         type: "snapshot",
         timestamp: parsed.timestamp,
@@ -307,8 +437,22 @@ export function parseTradingWsMessage(raw: string): TradingWsMessage | null {
         riskPlan: isRecord(parsed.riskPlan) ? parsed.riskPlan : null,
         marketTick: isMarketTick(parsed.marketTick) ? parsed.marketTick : null,
         feedHealth: isRecord(parsed.feedHealth) ? (parsed.feedHealth as unknown as FeedHealth) : null,
+        strategySuite: suite,
+        strategySignals: signals,
       };
     }
+    case "strategy_update":
+      if (!isStrategySuiteState(parsed.strategySuite)) {
+        console.warn("[useTradingSocket] Ignored malformed strategy_update frame.");
+        return null;
+      }
+      return {
+        type: "strategy_update",
+        strategySuite: parsed.strategySuite,
+        strategySignals: Array.isArray(parsed.strategySignals)
+          ? parsed.strategySignals.filter(isStrategySignalItem)
+          : undefined,
+      };
     case "agent_update":
       if (!isAgentState(parsed.agent)) {
         console.warn("[useTradingSocket] Ignored malformed agent_update frame.");

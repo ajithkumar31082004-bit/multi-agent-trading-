@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     checkpoint_sqlite_path: str = "./data/xauusd_checkpoints.sqlite"
     enable_multi_strategy: bool = True
     strategy_registry_path: str = "./data/strategy_registry.json"
+    strategy_overrides_json: str | None = None
+    moon_phases_weight: float = Field(default=0.0, ge=0.0)
+    near_news_risk_reduction_minutes: int = Field(default=120, ge=0)
+    near_news_risk_multiplier: float = Field(default=0.5, gt=0.0, le=1.0)
+    require_execution_entry_trigger: bool = True
     node_timeout_seconds: float = Field(default=30.0, gt=0.0)
     node_max_retries: int = Field(default=2, ge=0, le=5)
     node_retry_base_delay_seconds: float = Field(default=0.5, ge=0.0)
