@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     symbol: Literal["XAU/USD"] = "XAU/USD"
 
     # 2. LLM Provider
-    llm_provider: Literal["mock", "openai", "anthropic", "google"] = "mock"
+    llm_provider: Literal["mock", "openai", "anthropic", "google", "xai"] = "mock"
     llm_model: str = "gpt-4o"
     llm_temperature: float = Field(default=0.0, ge=0.0, le=1.0)
     llm_request_timeout_seconds: float = Field(default=25.0, gt=0.0)
@@ -33,12 +33,15 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     google_api_key: str | None = None
+    xai_api_key: str | None = None
+    xai_model: str = "grok-3-mini"
 
     # 3. Hard Risk Management & Capital Preservation
     account_equity_usd: float = Field(default=100_000.0, gt=0.0)
     max_risk_per_trade_pct: float = Field(default=1.0, gt=0.0, le=5.0)
     min_risk_reward_ratio: float = Field(default=2.0, ge=1.0)
     max_daily_drawdown_pct: float = Field(default=3.0, gt=0.0, le=15.0)
+    max_consecutive_losses: int = Field(default=4, ge=1)
     max_concurrent_positions: int = Field(default=2, ge=1)
     atr_sl_buffer_multiplier: float = Field(default=0.5, ge=0.0, le=3.0)
     contract_size_oz: float = Field(default=100.0, gt=0.0)
@@ -54,9 +57,10 @@ class Settings(BaseSettings):
     confluence_conflict_confidence: float = Field(default=0.65, ge=0.0, le=1.0)
     block_thin_asian_liquidity: bool = True
 
-    # 5. Orchestration, Checkpointing & Resilience
+    # 5. Orchestration, Checkpointing, Memory & Resilience
     checkpoint_backend: Literal["memory", "sqlite"] = "memory"
     checkpoint_sqlite_path: str = "./data/xauusd_checkpoints.sqlite"
+    trade_memory_db_path: str = "./data/trade_memory.sqlite"
     enable_multi_strategy: bool = True
     strategy_registry_path: str = "./data/strategy_registry.json"
     strategy_overrides_json: str | None = None
@@ -85,6 +89,23 @@ class Settings(BaseSettings):
     newsapi_cache_ttl_seconds: int = Field(default=1200, ge=60)
     alpha_vantage_cache_ttl_seconds: int = Field(default=14400, ge=300)
     macro_http_timeout_seconds: float = Field(default=8.0, gt=0.0)
+
+    # 7c. Optional Telegram Alerts (safe no-op if unset)
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+
+    # 7d. Isolated 8-Leg Zcash (ZEC) 75x Paper-Trading Desk
+    zcash_paper_only: bool = True
+    zcash_start_equity: float = Field(default=80.0, gt=0.0)
+    zcash_leverage: int = Field(default=75, ge=1, le=125)
+    zcash_turn_trigger_pct: float = Field(default=0.155, gt=0.0)
+    zcash_pyramid_step_pct: float = Field(default=0.274, gt=0.0)
+    zcash_single_leg_stop_pct: float = Field(default=0.465, gt=0.0)
+    zcash_multi_leg_trail_pct: float = Field(default=0.543, gt=0.0)
+    zcash_enable_taker_fee: bool = True
+    zcash_taker_fee_pct: float = Field(default=0.05, ge=0.0)
+    zcash_enable_slippage: bool = True
+    zcash_slippage_pct: float = Field(default=0.02, ge=0.0)
 
     # 8. Supabase Backend Persistence (secret / service_role key ONLY on backend!)
     supabase_url: str | None = None

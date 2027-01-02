@@ -11,8 +11,9 @@ import {
   type StrategySuiteState,
   type TradingWsMessage,
   type VetoGateState,
+  type ZcashDeskState,
 } from "../types/trading";
-import { startMockTradingStream } from "../utils/mockSimulator";
+import { startMockTradingStream, type MockSimulatorHandle } from "../utils/mockSimulator";
 
 const DEFAULT_WS_URL = "ws://127.0.0.1:8000/ws/trading";
 const MAX_DOM_AUDIT_EVENTS = 1000;
@@ -35,11 +36,16 @@ export interface UseTradingSocketResult {
   marketTick: MarketTick | null;
   feedHealth: FeedHealth | null;
   strategySuite: StrategySuiteState | null;
+  zcashDesk: ZcashDeskState | null;
+  circuitBreaker: Record<string, unknown> | null;
+  tradeMemory: Record<string, unknown> | null;
   wsLatencyMs: number | null;
   lastTickAgeMs: number | null;
   reconnectAttempt: number;
   reconnect: () => void;
   triggerScenario: (scenario: string) => void;
+  triggerZcashRun: (reset?: boolean) => void;
+  resetZcashDesk: () => void;
 }
 
 function getInitialMockMode(): boolean {
@@ -80,12 +86,16 @@ export function useTradingSocket(): UseTradingSocketResult {
   const [marketTick, setMarketTick] = useState<MarketTick | null>(null);
   const [feedHealth, setFeedHealth] = useState<FeedHealth | null>(null);
   const [strategySuite, setStrategySuite] = useState<StrategySuiteState | null>(null);
+  const [zcashDesk, setZcashDesk] = useState<ZcashDeskState | null>(null);
+  const [circuitBreaker, setCircuitBreaker] = useState<Record<string, unknown> | null>(null);
+  const [tradeMemory, setTradeMemory] = useState<Record<string, unknown> | null>(null);
   const [wsLatencyMs, setWsLatencyMs] = useState<number | null>(null);
   const [lastTickAgeMs, setLastTickAgeMs] = useState<number | null>(null);
   const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
   const [manualTrigger, setManualTrigger] = useState<number>(0);
 
   const socketRef = useRef<WebSocket | null>(null);
+  const mockSimRef = useRef<MockSimulatorHandle | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const heartbeatTimerRef = useRef<number | null>(null);
   const attemptRef = useRef<number>(0);
@@ -149,9 +159,36 @@ export function useTradingSocket(): UseTradingSocketResult {
           if (msg.strategySuite !== undefined) {
             setStrategySuite(msg.strategySuite ?? null);
           }
+          if (msg.zcashDesk !== undefined) {
+            setZcashDesk(msg.zcashDesk ?? null);
+          }
+          if (msg.circuitBreaker !== undefined) {
+            setCircuitBreaker(msg.circuitBreaker ?? null);
+          }
+          if (msg.tradeMemory !== undefined) {
+            setTradeMemory(msg.tradeMemory ?? null);
+          }
           break;
         case "strategy_update":
           setStrategySuite(msg.strategySuite);
+          break;
+        case "zcash_desk_update":
+          setZcashDesk(msg.zcashDesk);
+          break;
+        case "desk_member_fired":
+          setZcashDesk(msg.zcashDesk);
+          appendAuditEvents([
+            {
+              id: `zec-fired-${Date.now()}-${msg.event.legIndex}-${Math.random().toString(16).slice(2, 6)}`,
+              seq: Date.now(),
+              timestamp: msg.event.timestamp,
+              source: "zcash_pyramid_desk",
+              severity: "WARN",
+              eventType: "DESK_MEMBER_FIRED",
+              summary: msg.event.message,
+              payload: msg.event as unknown as Record<string, unknown>,
+            },
+          ]);
           break;
         case "agent_update":
           setAgents((prev) => {
@@ -211,8 +248,10 @@ export function useTradingSocket(): UseTradingSocketResult {
       setReconnectAttempt(0);
       attemptRef.current = 0;
       const sim = startMockTradingStream(handleMessage);
+      mockSimRef.current = sim;
       return () => {
         sim.stop();
+        mockSimRef.current = null;
       };
     }
 
@@ -321,6 +360,28 @@ export function useTradingSocket(): UseTradingSocketResult {
     }
   }, []);
 
+  const triggerZcashRun = useCallback((reset = false) => {
+    if (mockSimRef.current) {
+      mockSimRef.current.triggerZcashRun(reset);
+      return;
+    }
+    const ws = socketRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "simulate_zcash_run", reset, reset_equity: reset }));
+    }
+  }, []);
+
+  const resetZcashDesk = useCallback(() => {
+    if (mockSimRef.current) {
+      mockSimRef.current.resetZcashDesk();
+      return;
+    }
+    const ws = socketRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "simulate_zcash_run", reset: true, reset_equity: true, prices: [50.0] }));
+    }
+  }, []);
+
   return {
     wsUrl,
     connectionStatus,
@@ -336,10 +397,15 @@ export function useTradingSocket(): UseTradingSocketResult {
     marketTick,
     feedHealth,
     strategySuite,
+    zcashDesk,
+    circuitBreaker,
+    tradeMemory,
     wsLatencyMs,
     lastTickAgeMs,
     reconnectAttempt,
     reconnect,
     triggerScenario,
+    triggerZcashRun,
+    resetZcashDesk,
   };
 }

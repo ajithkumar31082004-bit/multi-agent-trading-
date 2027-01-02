@@ -451,9 +451,78 @@ class MockStructuredLLM:
         )
 
 
+class XaiStructuredLLM:
+    """Optional xAI (Grok) structured adapter using xai-sdk when installed or OpenAI-compatible HTTP API."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.api_key = (settings.xai_api_key or "").strip()
+        self.model = settings.xai_model or "grok-3-mini"
+
+    async def invoke_structured(
+        self,
+        *,
+        node_name: str,
+        system_prompt: str,
+        payload: dict[str, Any],
+        schema: type[SchemaT],
+    ) -> SchemaT:
+        prompt = (
+            f"Analyze this {node_name} snapshot for XAU/USD and reply with ONLY valid JSON "
+            f"matching {schema.__name__} schema:\n{json.dumps(schema.model_json_schema())}\n\n"
+            f"Input:\n{json.dumps(payload, indent=2)}"
+        )
+        # Prefer xai_sdk when installed (pip install -e ".[xai]")
+        try:
+            import xai_sdk  # type: ignore[import-not-found]
+
+            client = xai_sdk.AsyncClient(api_key=self.api_key)
+            chat = client.chat.create(model=self.model)
+            chat.append(xai_sdk.chat.system(system_prompt))
+            chat.append(xai_sdk.chat.user(prompt))
+            response = await chat.sample()
+            return schema.model_validate_json(response.content)
+        except ImportError:
+            pass
+
+        # Lightweight HTTPS fallback via xAI OpenAI-compatible endpoint
+        import httpx
+
+        async with httpx.AsyncClient(timeout=self.settings.llm_request_timeout_seconds) as client:
+            resp = await client.post(
+                "https://api.x.ai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": self.model,
+                    "temperature": self.settings.llm_temperature,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        content = data["choices"][0]["message"]["content"]
+        return schema.model_validate_json(content)
+
+
 def get_structured_llm(settings: Settings | None = None) -> StructuredAgentLLM:
     """Return configured structured LLM client (defaults to MockStructuredLLM)."""
     cfg = settings or get_settings()
     if cfg.llm_provider == "mock":
         return MockStructuredLLM(cfg)
+    if cfg.llm_provider == "xai":
+        if not (cfg.xai_api_key or "").strip():
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "LLM_PROVIDER=xai requested but XAI_API_KEY is unset; falling back gracefully to MockStructuredLLM."
+            )
+            return MockStructuredLLM(cfg)
+        return XaiStructuredLLM(cfg)
     return LangChainStructuredLLM(cfg)

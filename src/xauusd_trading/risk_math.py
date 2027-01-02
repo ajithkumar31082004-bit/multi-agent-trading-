@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-import math
 from typing import Any
 
 from xauusd_trading.config import Settings
+from xauusd_trading.risk.fraction_math import (
+    compute_rational_position_size,
+    floor_fraction_to_step,
+    to_fraction,
+    validate_fraction_sl_tp,
+)
 from xauusd_trading.schemas import (
     AccountState,
     MacroEvent,
@@ -101,11 +106,11 @@ def compute_data_age_seconds(timestamp_utc: str, reference_now_utc: str) -> floa
 
 
 def round_down_to_step(value: float, step: float) -> float:
-    """Floor lot size strictly to broker step size so we NEVER round risk up."""
+    """Floor lot size strictly via exact Fraction division so we NEVER round risk up."""
     if value <= 0 or step <= 0:
         return 0.0
-    units = math.floor((value + 1e-12) / step)
-    return round(units * step, 6)
+    floored = floor_fraction_to_step(to_fraction(value), to_fraction(step))
+    return round(float(floored), 6)
 
 
 def validate_sl_tp_geometry(
@@ -114,31 +119,13 @@ def validate_sl_tp_geometry(
     stop_loss: float | None,
     take_profit: float | None,
 ) -> tuple[bool, list[str]]:
-    """Verify strict directional geometry for BUY/SELL entry, SL, and TP."""
-    reasons: list[str] = []
-    if action == TradeAction.HOLD:
-        return False, ["Action is HOLD; no directional order geometry."]
-    if entry is None or entry <= 0:
-        reasons.append("Missing or non-positive entry price.")
-    if stop_loss is None or stop_loss <= 0:
-        reasons.append("Missing or non-positive stop loss.")
-    if take_profit is None or take_profit <= 0:
-        reasons.append("Missing or non-positive take profit.")
-    if reasons:
-        return False, reasons
-
-    assert entry is not None and stop_loss is not None and take_profit is not None
-    if action == TradeAction.BUY:
-        if stop_loss >= entry:
-            reasons.append(f"Invalid BUY SL ({stop_loss:.2f}) >= entry ({entry:.2f}).")
-        if take_profit <= entry:
-            reasons.append(f"Invalid BUY TP ({take_profit:.2f}) <= entry ({entry:.2f}).")
-    elif action == TradeAction.SELL:
-        if stop_loss <= entry:
-            reasons.append(f"Invalid SELL SL ({stop_loss:.2f}) <= entry ({entry:.2f}).")
-        if take_profit >= entry:
-            reasons.append(f"Invalid SELL TP ({take_profit:.2f}) >= entry ({entry:.2f}).")
-    return (len(reasons) == 0, reasons)
+    """Verify strict directional geometry using exact Fraction comparisons."""
+    return validate_fraction_sl_tp(
+        action,
+        to_fraction(entry) if entry is not None else None,
+        to_fraction(stop_loss) if stop_loss is not None else None,
+        to_fraction(take_profit) if take_profit is not None else None,
+    )
 
 
 def compute_deterministic_risk_plan(
@@ -153,7 +140,7 @@ def compute_deterministic_risk_plan(
     risk_multiplier: float = 1.0,
     structural_sl_anchor: float | None = None,
 ) -> RiskPlan:
-    """Compute a hard-enforced RiskPlan with structural anchoring, ATR buffer, and floored lot sizing."""
+    """Compute a hard-enforced RiskPlan using exact Fraction floor-only sizing and fail-closed NO_TRADE."""
     dd_used = round(account.daily_drawdown_pct, 4)
     dd_remaining = round(max(0.0, settings.max_daily_drawdown_pct - dd_used), 4)
     exposure_ok = account.open_xauusd_positions < settings.max_concurrent_positions
@@ -201,13 +188,28 @@ def compute_deterministic_risk_plan(
         elif action == TradeAction.SELL:
             adjusted_sl = round(base_sl + atr_buffer, 2)
 
-    sl_tp_ok, geom_reasons = validate_sl_tp_geometry(action, entry_price, adjusted_sl, take_profit)
-    if not sl_tp_ok:
-        rejection_reasons.extend(geom_reasons)
+    # Exact rational Fraction sizing (floor-only, fail-closed on missing/wrong-side SL or over-budget risk)
+    capped_max_risk_pct = settings.max_risk_per_trade_pct * clamped_mult
+    effective_risk_pct = min(capped_max_risk_pct, dd_remaining)
+    sizing = compute_rational_position_size(
+        action=action,
+        entry_price=entry_price,
+        stop_loss=adjusted_sl,
+        take_profit=take_profit,
+        equity_usd=account.equity_usd,
+        effective_max_risk_pct=effective_risk_pct,
+        min_risk_reward_ratio=settings.min_risk_reward_ratio,
+        contract_size_oz=settings.contract_size_oz,
+        lot_step=settings.lot_step,
+        min_lot_size=settings.min_lot_size,
+        max_lot_size=settings.max_lot_size,
+    )
+    if not sizing.sl_tp_valid:
+        rejection_reasons.extend(sizing.reasons)
         return RiskPlan(
             approved=False,
             action=action,
-            entry_price=entry_price,
+            entry_price=entry_price if (entry_price and entry_price > 0) else None,
             stop_loss=adjusted_sl if (adjusted_sl and adjusted_sl > 0) else None,
             take_profit=take_profit if (take_profit and take_profit > 0) else None,
             atr_buffer_usd=atr_buffer,
@@ -219,46 +221,13 @@ def compute_deterministic_risk_plan(
             summary=f"Rejected: {'; '.join(rejection_reasons)}",
         )
 
+    rejection_reasons.extend(sizing.reasons)
+    approved = len(rejection_reasons) == 0 and sizing.approved
     assert entry_price is not None and adjusted_sl is not None and take_profit is not None
-    sl_distance = abs(entry_price - adjusted_sl)
-    tp_distance = abs(take_profit - entry_price)
-    rr_ratio = round(tp_distance / sl_distance, 2) if sl_distance > 0 else 0.0
-
-    if rr_ratio < settings.min_risk_reward_ratio:
-        rejection_reasons.append(
-            f"R:R ratio {rr_ratio:.2f} below minimum {settings.min_risk_reward_ratio:.2f} after ATR buffer."
-        )
-
-    # Cap risk budget by multiplier (e.g. 50% near high-impact news) & remaining daily drawdown
-    # Never uses martingale or grid scaling: strictly capped at <= settings.max_risk_per_trade_pct.
-    capped_max_risk_pct = settings.max_risk_per_trade_pct * clamped_mult
-    effective_risk_pct = min(capped_max_risk_pct, dd_remaining)
-    max_risk_usd = account.equity_usd * (effective_risk_pct / 100.0)
-    risk_per_lot_usd = sl_distance * settings.contract_size_oz
-
-    raw_lots = (max_risk_usd / risk_per_lot_usd) if (risk_per_lot_usd > 0 and max_risk_usd > 0) else 0.0
-    capped_lots = min(raw_lots, settings.max_lot_size)
-    lot_size = round_down_to_step(capped_lots, settings.lot_step)
-
-    if lot_size < settings.min_lot_size:
-        lot_size = 0.0
-        rejection_reasons.append(
-            f"Calculated lot size below minimum tradable lot ({settings.min_lot_size:.2f})."
-        )
-
-    actual_risk_usd = round(lot_size * risk_per_lot_usd, 2)
-    actual_risk_pct = round((actual_risk_usd / account.equity_usd) * 100.0, 4) if account.equity_usd > 0 else 0.0
-
-    if actual_risk_pct > capped_max_risk_pct + 1e-6:
-        rejection_reasons.append(
-            f"Computed risk {actual_risk_pct:.2f}% exceeds effective max {capped_max_risk_pct:.2f}%."
-        )
-
-    approved = len(rejection_reasons) == 0
     summary = (
-        f"APPROVED {action.value} {lot_size:.2f} lots @ {entry_price:.2f} | "
+        f"APPROVED {action.value} {sizing.lot_size:.2f} lots @ {entry_price:.2f} | "
         f"SL {adjusted_sl:.2f} (ATR buf ${atr_buffer:.2f}) | TP {take_profit:.2f} | "
-        f"R:R 1:{rr_ratio:.2f} | Risk ${actual_risk_usd:.2f} ({actual_risk_pct:.2f}%)"
+        f"R:R 1:{sizing.rr_ratio:.2f} | Risk ${sizing.risk_amount_usd:.2f} ({sizing.risk_pct:.2f}%)"
         if approved
         else f"REJECTED: {'; '.join(rejection_reasons)}"
     )
@@ -270,11 +239,11 @@ def compute_deterministic_risk_plan(
         stop_loss=adjusted_sl,
         take_profit=round(take_profit, 2),
         atr_buffer_usd=atr_buffer,
-        lot_size=lot_size,
-        risk_amount_usd=actual_risk_usd,
-        risk_pct=actual_risk_pct,
-        rr_ratio=rr_ratio,
-        sl_tp_valid=sl_tp_ok,
+        lot_size=sizing.lot_size if approved else 0.0,
+        risk_amount_usd=sizing.risk_amount_usd if approved else 0.0,
+        risk_pct=sizing.risk_pct if approved else 0.0,
+        rr_ratio=sizing.rr_ratio,
+        sl_tp_valid=sizing.sl_tp_valid,
         daily_drawdown_used_pct=dd_used,
         daily_drawdown_remaining_pct=dd_remaining,
         max_exposure_check_passed=exposure_ok,

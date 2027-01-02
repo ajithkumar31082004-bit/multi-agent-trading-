@@ -33,14 +33,18 @@ from xauusd_trading.feeds import (
     get_market_feed_adapter,
 )
 from xauusd_trading.graph import build_trading_graph, get_run_config, managed_checkpointer
+from xauusd_trading.memory import TradeMemoryStore
 from xauusd_trading.mocks import build_scenarios
+from xauusd_trading.notifications import TelegramNotifier
 from xauusd_trading.persistence import SupabaseAsyncWriter
+from xauusd_trading.risk import DailyCircuitBreaker
 from xauusd_trading.schemas import TradingState
 from xauusd_trading.strategies import (
     InstitutionalStrategyRegistry,
     OHLCVBar,
     StrategySuiteSnapshot,
 )
+from xauusd_trading.zcash_desk import ZcashPyramidDesk
 
 DASHBOARD_NODES = {
     "market_scanner_node",
@@ -220,9 +224,38 @@ async def stream_trading_events(
 class TradingBroadcastHub:
     """In-memory dashboard state hub fanning out incremental events to WS clients + Supabase queue."""
 
-    def __init__(self, settings: Settings, supabase_writer: SupabaseAsyncWriter | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        supabase_writer: SupabaseAsyncWriter | None = None,
+        *,
+        trade_memory: TradeMemoryStore | None = None,
+        telegram_notifier: TelegramNotifier | None = None,
+        zcash_desk: ZcashPyramidDesk | None = None,
+        circuit_breaker: DailyCircuitBreaker | None = None,
+    ) -> None:
         self.settings = settings
         self.supabase = supabase_writer
+        self.trade_memory = trade_memory or TradeMemoryStore(settings.trade_memory_db_path)
+        self.telegram = telegram_notifier or TelegramNotifier(settings)
+        self.circuit_breaker = circuit_breaker or DailyCircuitBreaker(
+            max_daily_loss_pct=settings.max_daily_drawdown_pct,
+            max_consecutive_losses=settings.max_consecutive_losses,
+            reference_equity_usd=settings.account_equity_usd,
+        )
+        self.zcash_desk = zcash_desk or ZcashPyramidDesk(
+            paper_only=settings.zcash_paper_only,
+            start_equity=settings.zcash_start_equity,
+            leverage=settings.zcash_leverage,
+            turn_trigger_pct=settings.zcash_turn_trigger_pct,
+            pyramid_step_pct=settings.zcash_pyramid_step_pct,
+            single_leg_stop_pct=settings.zcash_single_leg_stop_pct,
+            multi_leg_trail_pct=settings.zcash_multi_leg_trail_pct,
+            enable_taker_fee=settings.zcash_enable_taker_fee,
+            taker_fee_pct=settings.zcash_taker_fee_pct,
+            enable_slippage=settings.zcash_enable_slippage,
+            slippage_pct=settings.zcash_slippage_pct,
+        )
         self._clients: set[WebSocket] = set()
         self._seq = 0
         self._audit_buffer: list[dict[str, Any]] = []
@@ -275,6 +308,9 @@ class TradingBroadcastHub:
             "feedHealth": self.feed_health.model_dump(mode="json"),
             "strategySuite": self.strategy_suite,
             "strategySignals": self.strategy_suite.get("signals", []),
+            "zcashDesk": self.zcash_desk.status(),
+            "circuitBreaker": self.circuit_breaker.status(),
+            "tradeMemory": self.trade_memory.summary(),
         }
 
     async def register(self, ws: WebSocket) -> None:
@@ -364,15 +400,32 @@ class TradingBroadcastHub:
         payload: dict[str, Any] | None = None,
     ) -> None:
         self._seq += 1
+        event_id = str(uuid.uuid4())
+        ts = _utc_now()
+        enriched_payload = dict(payload or {})
+        chain = self.trade_memory.append_event(
+            source=source,
+            event_type=event_type,
+            severity=severity,
+            summary=summary,
+            payload=enriched_payload,
+            event_id=event_id,
+            ts_utc=ts,
+        )
+        enriched_payload["audit_chain"] = {
+            "seq": chain["seq"],
+            "prev_hash": chain["prev_hash"],
+            "entry_hash": chain["entry_hash"],
+        }
         event = {
-            "id": str(uuid.uuid4()),
+            "id": event_id,
             "seq": self._seq,
-            "timestamp": _utc_now(),
+            "timestamp": ts,
             "source": source,
             "severity": severity,
             "eventType": event_type,
             "summary": summary,
-            "payload": payload or {},
+            "payload": enriched_payload,
         }
         self._audit_buffer.append(event)
         if len(self._audit_buffer) > self._max_audit_buffer:
@@ -380,6 +433,41 @@ class TradingBroadcastHub:
         if self.supabase is not None:
             self.supabase.enqueue_audit_event(event)
         await self.broadcast({"type": "audit_event", "event": event})
+
+    async def publish_zcash_tick(
+        self,
+        price: float,
+        *,
+        timestamp_utc: str | None = None,
+    ) -> dict[str, Any]:
+        """Advance isolated ZEC 75x paper desk, emit desk_member_fired WS events & Telegram alerts."""
+        outcome = self.zcash_desk.process_tick(price, timestamp_utc=timestamp_utc)
+        status = outcome.status
+        for fired in outcome.fired_events:
+            await self.broadcast(
+                {
+                    "type": "desk_member_fired",
+                    "event": fired,
+                    "zcashDesk": status,
+                }
+            )
+            await self.telegram.send_fired_alert(
+                role=str(fired["role"]),
+                direction=str(fired["direction"]),
+                entry=float(fired["entry"]),
+                exit_price=float(fired["exit"]),
+                realized_pnl=float(fired["realizedPnl"]),
+                paper_equity=float(fired["paperEquity"]),
+            )
+            await self.publish_audit_event(
+                source="zcash_pyramid_desk",
+                severity="WARN",
+                event_type="DESK_MEMBER_FIRED",
+                summary=str(fired["message"]),
+                payload=fired,
+            )
+        await self.broadcast({"type": "zcash_desk_update", "zcashDesk": status})
+        return outcome.model_dump(mode="json")
 
     async def ingest_langgraph_event(self, ev: DashboardStreamEvent) -> None:
         """Translate a LangGraph stream event into incremental dashboard WS frames."""
@@ -622,20 +710,43 @@ def _is_ws_origin_allowed(origin: str | None, allowed: list[str]) -> bool:
     return origin in allowed
 
 
+class ZcashSimulateTickRequest(BaseModel):
+    """Request schema for POST /zcash-desk/simulate-tick."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    price: float | None = Field(default=None, gt=0.0)
+    prices: list[float] | None = None
+    timestamp_utc: str | None = None
+    reset: bool = False
+    reset_equity: bool = False
+
+
 def create_streaming_app(
     settings: Settings | None = None,
     *,
     feed_adapter: MarketFeedAdapter | None = None,
     supabase_writer: SupabaseAsyncWriter | None = None,
     macro_enricher: MacroNewsEnricher | None = None,
+    trade_memory: TradeMemoryStore | None = None,
+    telegram_notifier: TelegramNotifier | None = None,
+    zcash_desk: ZcashPyramidDesk | None = None,
+    circuit_breaker: DailyCircuitBreaker | None = None,
 ) -> FastAPI:
-    """Create FastAPI server exposing CORS-protected `/health` and `/ws/trading`."""
+    """Create FastAPI server exposing CORS-protected `/health`, `/zcash-desk/*`, and `/ws/trading`."""
     cfg = settings or get_settings()
     allowed_origins = cfg.allowed_origins_list()
     writer = supabase_writer if supabase_writer is not None else SupabaseAsyncWriter(cfg)
     feed = feed_adapter if feed_adapter is not None else get_market_feed_adapter(cfg)
     enricher = macro_enricher if macro_enricher is not None else MacroNewsEnricher(cfg)
-    hub = TradingBroadcastHub(cfg, supabase_writer=writer)
+    hub = TradingBroadcastHub(
+        cfg,
+        supabase_writer=writer,
+        trade_memory=trade_memory,
+        telegram_notifier=telegram_notifier,
+        zcash_desk=zcash_desk,
+        circuit_breaker=circuit_breaker,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -670,7 +781,7 @@ def create_streaming_app(
 
     app = FastAPI(
         title="XAU/USD 6-Agent Trading Stream API",
-        version="2.0.0",
+        version="2.2.0",
         lifespan=lifespan,
     )
     app.add_middleware(
@@ -683,6 +794,10 @@ def create_streaming_app(
     app.state.hub = hub
     app.state.supabase_writer = writer
     app.state.macro_enricher = enricher
+    app.state.trade_memory = hub.trade_memory
+    app.state.telegram_notifier = hub.telegram
+    app.state.zcash_desk = hub.zcash_desk
+    app.state.circuit_breaker = hub.circuit_breaker
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -697,6 +812,15 @@ def create_streaming_app(
             "feed_health": feed.health().model_dump(mode="json") if feed else hub.feed_health.model_dump(mode="json"),
             "supabase_enabled": writer.enabled,
             "macro_enrichment": enricher.status(),
+            "telegram_notifier": hub.telegram.status(),
+            "trade_memory": hub.trade_memory.summary(),
+            "circuit_breaker": hub.circuit_breaker.status(),
+            "zcash_desk": {
+                "paper_only": hub.zcash_desk.paper_only,
+                "paper_equity": round(hub.zcash_desk.equity, 2),
+                "active_legs": len(hub.zcash_desk.open_legs),
+                "stopped_for_day": hub.zcash_desk.stopped_for_day,
+            },
             "strategy_engine": {
                 "count": len(suite.get("signals", [])),
                 "active_regime": suite.get("active_regime"),
@@ -709,6 +833,50 @@ def create_streaming_app(
                 "sr_trap_penalized": suite.get("sr_trap_penalized"),
             },
             "allowed_origins": allowed_origins,
+        }
+
+    @app.get("/zcash-desk/status")
+    async def zcash_desk_status() -> dict[str, Any]:
+        return hub.zcash_desk.status()
+
+    @app.post("/zcash-desk/simulate-tick")
+    async def zcash_desk_simulate_tick(req: ZcashSimulateTickRequest) -> dict[str, Any]:
+        if req.reset or req.reset_equity:
+            hub.zcash_desk.reset_desk(
+                now_utc=req.timestamp_utc, reset_equity=req.reset_equity
+            )
+            if not req.price and not req.prices:
+                status = hub.zcash_desk.status()
+                await hub.broadcast({"type": "zcash_desk_update", "zcashDesk": status})
+                return {"outcomes": [], "status": status}
+        ticks: list[float] = []
+        if req.prices:
+            ticks = [float(p) for p in req.prices if p > 0]
+        elif req.price is not None:
+            ticks = [float(req.price)]
+        else:
+            # Built-in realistic demo sequence if caller sends {}
+            base = hub.zcash_desk.pivot_price or hub.zcash_desk.last_price or 50.0
+            ticks = [
+                round(base, 4),
+                round(base * 1.0017, 4),  # Leg 1 Analyst LONG
+                round(base * 1.0046, 4),  # Leg 2 Trader
+                round(base * 1.0075, 4),  # Leg 3 Risk
+                round(base * 1.0018, 4),  # Multi-leg trailing stop -> fires later legs
+            ]
+        outcomes = []
+        for p in ticks:
+            outcomes.append(await hub.publish_zcash_tick(p, timestamp_utc=req.timestamp_utc))
+        return {"outcomes": outcomes, "status": hub.zcash_desk.status()}
+
+    @app.get("/memory/verify")
+    async def memory_verify() -> dict[str, Any]:
+        valid, count, error = hub.trade_memory.verify_chain()
+        return {
+            "valid": valid,
+            "count": count,
+            "error": error,
+            "head": hub.trade_memory.latest_head(),
         }
 
     @app.websocket("/ws/trading")
@@ -771,6 +939,25 @@ def create_streaming_app(
                             timestamp_utc=_utc_now(),
                         ).to_compact_ws_payload()
                         await hub.publish_strategy_update(refreshed)
+                    continue
+
+                if msg_type == "simulate_zcash_run":
+                    if payload.get("reset"):
+                        hub.zcash_desk.reset_desk(reset_equity=bool(payload.get("reset_equity", False)))
+                    raw_prices = payload.get("prices")
+                    if isinstance(raw_prices, list) and raw_prices:
+                        seq = [float(p) for p in raw_prices if isinstance(p, (int, float)) and p > 0]
+                    else:
+                        base = hub.zcash_desk.pivot_price or hub.zcash_desk.last_price or 50.0
+                        seq = [
+                            round(base, 4),
+                            round(base * 1.0017, 4),
+                            round(base * 1.0046, 4),
+                            round(base * 1.0075, 4),
+                            round(base * 1.0018, 4),
+                        ]
+                    for p in seq:
+                        await hub.publish_zcash_tick(p)
                     continue
 
                 # Direct LangGraph run mode (legacy / programmatic API callers)

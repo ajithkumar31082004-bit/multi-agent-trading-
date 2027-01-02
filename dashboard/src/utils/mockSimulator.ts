@@ -6,9 +6,12 @@ import type {
   VetoGateState,
 } from "../types/trading";
 import { buildMockStrategySuite } from "./mockStrategySuite";
+import { createMockZcashDesk } from "./mockZcashDesk";
 
 export interface MockSimulatorHandle {
   stop: () => void;
+  triggerZcashRun: (reset?: boolean) => void;
+  resetZcashDesk: () => void;
 }
 
 const INITIAL_AGENTS: AgentState[] = [
@@ -84,6 +87,8 @@ export function startMockTradingStream(
   let seq = 1;
   let mid = 2684.4;
   let cycle = 0;
+  let zecPrice = 50.0;
+  const zecDesk = createMockZcashDesk(80.0);
 
   const makeAudit = (
     source: string,
@@ -191,6 +196,7 @@ export function startMockTradingStream(
     },
     strategySuite: initialSuite,
     strategySignals: initialSuite.signals,
+    zcashDesk: zecDesk.status(),
   });
 
   // High-frequency XAU/USD tick emitter (every 700ms with smooth sinusoidal swing waves)
@@ -491,10 +497,68 @@ export function startMockTradingStream(
     }
   }, 4500);
 
+  // Isolated ZEC 75x paper desk mock tick emitter (every 2.1s when ?mock=1 is active)
+  let zecStep = 0;
+  const emitZecStep = (price: number) => {
+    const res = zecDesk.processTick(Number(price.toFixed(4)));
+    for (const fired of res.fired) {
+      onMessage({
+        type: "desk_member_fired",
+        event: fired,
+        zcashDesk: res.status,
+      });
+    }
+    onMessage({
+      type: "zcash_desk_update",
+      zcashDesk: res.status,
+    });
+  };
+  const zecTimer = window.setInterval(() => {
+    zecStep += 1;
+    const drift = zecStep % 14 < 9 ? 0.0011 : -0.0018;
+    zecPrice = Math.max(25, zecPrice * (1 + drift));
+    emitZecStep(zecPrice);
+  }, 2100);
+
+  const triggerZcashRun = (reset = false) => {
+    if (reset) {
+      zecDesk.reset(true);
+      zecPrice = 50.0;
+    }
+    const base = zecDesk.status().pivotPrice ?? zecPrice;
+    const runPrices = [
+      base,
+      base * 1.0017, // Leg 1 Analyst
+      base * 1.0046, // Leg 2 Trader
+      base * 1.0075, // Leg 3 Risk
+      base * 1.0104, // Leg 4 Broker
+      base * 1.0133, // Leg 5 Quant
+      base * 1.0162, // Leg 6 Research
+      base * 1.0191, // Leg 7 Assistant
+      base * 1.0220, // Leg 8 Boss
+      base * 1.0155, // Multi-leg trail stop (-0.64%) closes all legs -> Boss DONE FOR DAY
+    ];
+    for (const p of runPrices) {
+      zecPrice = p;
+      emitZecStep(p);
+    }
+  };
+
+  const resetZcashDesk = () => {
+    zecPrice = 50.0;
+    onMessage({
+      type: "zcash_desk_update",
+      zcashDesk: zecDesk.reset(true),
+    });
+  };
+
   return {
     stop: () => {
       window.clearInterval(tickTimer);
       window.clearInterval(scenarioTimer);
+      window.clearInterval(zecTimer);
     },
+    triggerZcashRun,
+    resetZcashDesk,
   };
 }

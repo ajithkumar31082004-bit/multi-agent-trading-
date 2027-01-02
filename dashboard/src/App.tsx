@@ -7,6 +7,7 @@ import { HeaderBar } from "./components/HeaderBar";
 import { OrderFeed } from "./components/OrderFeed";
 import { StrategyMatrix } from "./components/StrategyMatrix";
 import { VetoGateBanner } from "./components/VetoGateBanner";
+import { ZcashDeskPanel } from "./components/ZcashDeskPanel";
 import { useTradingSocket } from "./hooks/useTradingSocket";
 
 function getPreferredReducedMotion(): boolean {
@@ -30,11 +31,16 @@ export function App() {
     marketTick,
     feedHealth,
     strategySuite,
+    zcashDesk,
+    circuitBreaker,
+    tradeMemory,
     wsLatencyMs,
     lastTickAgeMs,
     reconnectAttempt,
     reconnect,
     triggerScenario,
+    triggerZcashRun,
+    resetZcashDesk,
   } = useTradingSocket();
 
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
@@ -49,6 +55,17 @@ export function App() {
       feedHealth,
       vetoGate,
       riskPlan,
+      circuitBreaker,
+      tradeMemory,
+      zcashDeskSummary: zcashDesk
+        ? {
+            paperEquity: zcashDesk.paperEquity,
+            activeLegCount: zcashDesk.activeLegCount,
+            direction: zcashDesk.direction,
+            stoppedForDay: zcashDesk.stoppedForDay,
+            realizedPnl: zcashDesk.realizedPnl,
+          }
+        : null,
       strategySuiteSummary: strategySuite
         ? {
             timeframe: strategySuite.timeframe,
@@ -75,6 +92,9 @@ export function App() {
       feedHealth,
       vetoGate,
       riskPlan,
+      circuitBreaker,
+      tradeMemory,
+      zcashDesk,
       strategySuite,
       agents,
       executionOrders,
@@ -162,6 +182,12 @@ export function App() {
         />
 
         <StrategyMatrix strategySuite={strategySuite} />
+
+        <ZcashDeskPanel
+          desk={zcashDesk}
+          onTestRun={triggerZcashRun}
+          onReset={resetZcashDesk}
+        />
 
         <OrderFeed orders={executionOrders} />
 

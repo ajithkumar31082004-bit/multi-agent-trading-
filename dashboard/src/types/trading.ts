@@ -172,6 +172,75 @@ export interface StrategySuiteState {
   summary?: string;
 }
 
+export type ZcashStaffStatus = "IDLE" | "ACTIVE" | "FIRED" | "DONE FOR DAY";
+
+export interface ZcashLegState {
+  leg_index: number;
+  role: string;
+  direction: "LONG" | "SHORT";
+  trigger_price: number;
+  entry_fill: number;
+  margin_usd: number;
+  notional_usd: number;
+  qty: number;
+  entry_fee_usd: number;
+  opened_at_utc: string;
+}
+
+export interface ZcashStaffMember {
+  legIndex: number;
+  role: string;
+  status: ZcashStaffStatus;
+  lastPnl: number | null;
+  activeLeg: ZcashLegState | null;
+}
+
+export interface ZcashFiredEvent {
+  type: "desk_member_fired";
+  role: string;
+  legIndex: number;
+  direction: "LONG" | "SHORT";
+  entry: number;
+  exit: number;
+  realizedPnl: number;
+  paperEquity: number;
+  reason: string;
+  message: string;
+  timestamp: string;
+}
+
+export interface ZcashDeskState {
+  symbol: string;
+  paperOnly: boolean;
+  utcDay: string;
+  startEquity: number;
+  paperEquity: number;
+  totalEquityWithUnrealized: number;
+  unrealizedPnl: number;
+  realizedPnl: number;
+  totalFeesUsd: number;
+  totalSlippageUsd: number;
+  leverage: number;
+  pivotPrice: number | null;
+  lastPrice: number | null;
+  bestPrice: number | null;
+  direction: "LONG" | "SHORT" | null;
+  activeLegCount: number;
+  stopThresholdPct: number | null;
+  stopPrice: number | null;
+  trailDistancePct: number | null;
+  nextPyramidPrice: number | null;
+  stoppedForDay: boolean;
+  feesEnabled: boolean;
+  takerFeePct: number;
+  slippageEnabled: boolean;
+  slippagePct: number;
+  staff: ZcashStaffMember[];
+  openLegs: ZcashLegState[];
+  recentFiredEvents: ZcashFiredEvent[];
+  closedTradeCount: number;
+}
+
 export type TradingWsMessage =
   | {
       type: "snapshot";
@@ -185,11 +254,23 @@ export type TradingWsMessage =
       feedHealth?: FeedHealth | null;
       strategySuite?: StrategySuiteState | null;
       strategySignals?: StrategySignalItem[];
+      zcashDesk?: ZcashDeskState | null;
+      circuitBreaker?: Record<string, unknown> | null;
+      tradeMemory?: Record<string, unknown> | null;
     }
   | {
       type: "strategy_update";
       strategySuite: StrategySuiteState;
       strategySignals?: StrategySignalItem[];
+    }
+  | {
+      type: "zcash_desk_update";
+      zcashDesk: ZcashDeskState;
+    }
+  | {
+      type: "desk_member_fired";
+      event: ZcashFiredEvent;
+      zcashDesk: ZcashDeskState;
     }
   | {
       type: "agent_update";
@@ -439,6 +520,11 @@ export function parseTradingWsMessage(raw: string): TradingWsMessage | null {
         feedHealth: isRecord(parsed.feedHealth) ? (parsed.feedHealth as unknown as FeedHealth) : null,
         strategySuite: suite,
         strategySignals: signals,
+        zcashDesk: isRecord(parsed.zcashDesk) && Array.isArray(parsed.zcashDesk.staff)
+          ? (parsed.zcashDesk as unknown as ZcashDeskState)
+          : null,
+        circuitBreaker: isRecord(parsed.circuitBreaker) ? parsed.circuitBreaker : null,
+        tradeMemory: isRecord(parsed.tradeMemory) ? parsed.tradeMemory : null,
       };
     }
     case "strategy_update":
@@ -452,6 +538,29 @@ export function parseTradingWsMessage(raw: string): TradingWsMessage | null {
         strategySignals: Array.isArray(parsed.strategySignals)
           ? parsed.strategySignals.filter(isStrategySignalItem)
           : undefined,
+      };
+    case "zcash_desk_update":
+      if (!isRecord(parsed.zcashDesk) || !Array.isArray(parsed.zcashDesk.staff)) {
+        console.warn("[useTradingSocket] Ignored malformed zcash_desk_update frame.");
+        return null;
+      }
+      return {
+        type: "zcash_desk_update",
+        zcashDesk: parsed.zcashDesk as unknown as ZcashDeskState,
+      };
+    case "desk_member_fired":
+      if (
+        !isRecord(parsed.event) ||
+        !isRecord(parsed.zcashDesk) ||
+        !Array.isArray(parsed.zcashDesk.staff)
+      ) {
+        console.warn("[useTradingSocket] Ignored malformed desk_member_fired frame.");
+        return null;
+      }
+      return {
+        type: "desk_member_fired",
+        event: parsed.event as unknown as ZcashFiredEvent,
+        zcashDesk: parsed.zcashDesk as unknown as ZcashDeskState,
       };
     case "agent_update":
       if (!isAgentState(parsed.agent)) {
