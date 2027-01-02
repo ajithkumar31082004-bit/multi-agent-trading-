@@ -107,6 +107,17 @@ class Settings(BaseSettings):
     zcash_enable_slippage: bool = True
     zcash_slippage_pct: float = Field(default=0.02, ge=0.0)
 
+    # 7e. Live Public 24/7 ZEC/USDT WebSocket Feed (zero API keys required)
+    zcash_live_feed_enabled: bool = True
+    zcash_feed_provider: Literal["auto", "binance", "binance_vision", "bybit", "okx", "none"] = "auto"
+    zcash_feed_symbol: str = "ZECUSDT"
+    zcash_feed_min_interval_seconds: float = Field(default=1.0, ge=0.1, le=60.0)
+    zcash_stale_tick_seconds: float = Field(default=30.0, ge=1.0)
+
+    # 7f. XAU/USD Candle-Close Auto-Evaluation Loop (PAPER_TRADING=true default)
+    auto_eval_enabled: bool = True
+    auto_eval_timeframe_minutes: int = Field(default=15, ge=1, le=240)
+
     # 8. Supabase Backend Persistence (secret / service_role key ONLY on backend!)
     supabase_url: str | None = None
     supabase_secret_key: str | None = None

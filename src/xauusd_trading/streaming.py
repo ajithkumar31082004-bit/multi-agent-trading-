@@ -26,11 +26,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from xauusd_trading.config import Settings, get_settings
 from xauusd_trading.feeds import (
+    CandleCloseAggregator,
     FeedHealth,
     MacroNewsEnricher,
     MarketFeedAdapter,
     MarketTick,
+    ZcashFeedHealth,
+    ZcashPublicWsFeed,
     get_market_feed_adapter,
+    get_zcash_ws_feed,
 )
 from xauusd_trading.graph import build_trading_graph, get_run_config, managed_checkpointer
 from xauusd_trading.memory import TradeMemoryStore
@@ -229,13 +233,17 @@ class TradingBroadcastHub:
         settings: Settings,
         supabase_writer: SupabaseAsyncWriter | None = None,
         *,
+        macro_enricher: MacroNewsEnricher | None = None,
         trade_memory: TradeMemoryStore | None = None,
         telegram_notifier: TelegramNotifier | None = None,
         zcash_desk: ZcashPyramidDesk | None = None,
         circuit_breaker: DailyCircuitBreaker | None = None,
+        candle_aggregator: CandleCloseAggregator | None = None,
+        zcash_feed_health: ZcashFeedHealth | None = None,
     ) -> None:
         self.settings = settings
         self.supabase = supabase_writer
+        self.macro_enricher = macro_enricher
         self.trade_memory = trade_memory or TradeMemoryStore(settings.trade_memory_db_path)
         self.telegram = telegram_notifier or TelegramNotifier(settings)
         self.circuit_breaker = circuit_breaker or DailyCircuitBreaker(
@@ -256,6 +264,15 @@ class TradingBroadcastHub:
             enable_slippage=settings.zcash_enable_slippage,
             slippage_pct=settings.zcash_slippage_pct,
         )
+        self.candle_aggregator = candle_aggregator or CandleCloseAggregator(
+            interval_minutes=settings.auto_eval_timeframe_minutes,
+            enabled=settings.auto_eval_enabled,
+        )
+        self.zcash_feed_health = zcash_feed_health or ZcashFeedHealth(
+            enabled=settings.zcash_live_feed_enabled and settings.zcash_feed_provider != "none",
+            provider="NONE",
+        )
+        self._eval_tasks: set[asyncio.Task[None]] = set()
         self._clients: set[WebSocket] = set()
         self._seq = 0
         self._audit_buffer: list[dict[str, Any]] = []
@@ -309,6 +326,8 @@ class TradingBroadcastHub:
             "strategySuite": self.strategy_suite,
             "strategySignals": self.strategy_suite.get("signals", []),
             "zcashDesk": self.zcash_desk.status(),
+            "zcashFeedHealth": self.zcash_feed_health.model_dump(mode="json"),
+            "autoEval": self.candle_aggregator.status(),
             "circuitBreaker": self.circuit_breaker.status(),
             "tradeMemory": self.trade_memory.summary(),
         }
@@ -343,6 +362,60 @@ class TradingBroadcastHub:
             }
         )
 
+    async def _run_auto_eval(self, closed_bar: OHLCVBar) -> None:
+        """Run the 6-agent LangGraph pipeline asynchronously on a closed XAU/USD candle."""
+        safe_ts = closed_bar.timestamp.replace(":", "").replace("+", "Z")
+        run_id = f"auto-{safe_ts}-{uuid.uuid4().hex[:6]}"
+        final_status: str | None = None
+        try:
+            macro_inputs = None
+            if self.macro_enricher is not None and self.macro_enricher.enabled:
+                macro_inputs = await self.macro_enricher.enrich_macro_inputs(None)
+            state = self.candle_aggregator.build_trading_state(
+                closed_bar=closed_bar,
+                run_id=run_id,
+                equity_usd=self.settings.account_equity_usd,
+                macro_inputs=macro_inputs,
+            )
+            await self.publish_audit_event(
+                source="auto_eval_scheduler",
+                severity="INFO",
+                event_type="AUTO_EVAL_STARTED",
+                summary=(
+                    f"Evaluating closed {self.candle_aggregator.interval_minutes}m candle "
+                    f"{closed_bar.timestamp} (close={closed_bar.close:.2f})"
+                ),
+                payload={
+                    "run_id": run_id,
+                    "candle_ts": closed_bar.timestamp,
+                    "paper_trading": self.settings.paper_trading,
+                },
+            )
+            async with managed_checkpointer(self.settings) as checkpointer:
+                graph = build_trading_graph(settings=self.settings, checkpointer=checkpointer)
+                async for ev in stream_trading_events(graph, state, thread_id=run_id):
+                    await self.ingest_langgraph_event(ev)
+                    if ev.event_type == "run_completed":
+                        final_status = str(ev.payload.get("final_status", "UNKNOWN"))
+            self.candle_aggregator.mark_eval_finished(status=final_status or "COMPLETED")
+        except asyncio.CancelledError:
+            self.candle_aggregator.mark_eval_finished(status="CANCELLED", error="cancelled")
+            raise
+        except Exception as exc:
+            self.candle_aggregator.mark_eval_finished(
+                status="ERROR", error=f"{type(exc).__name__}: {exc}"
+            )
+            await self.publish_audit_event(
+                source="auto_eval_scheduler",
+                severity="CRITICAL",
+                event_type="AUTO_EVAL_ERROR",
+                summary=(
+                    f"Auto-eval failed for candle {closed_bar.timestamp}: "
+                    f"{type(exc).__name__}: {exc}"
+                ),
+                payload={"run_id": run_id, "candle_ts": closed_bar.timestamp},
+            )
+
     async def publish_tick(self, tick: MarketTick) -> None:
         self.latest_tick = tick
         mid = round((tick.bid + tick.ask) / 2.0, 2)
@@ -363,6 +436,29 @@ class TradingBroadcastHub:
                 ).to_compact_ws_payload()
                 await self.publish_strategy_update(refreshed)
         await self.broadcast({"type": "market_tick", "tick": tick.model_dump(mode="json")})
+
+        closed_bar = self.candle_aggregator.ingest_tick(tick)
+        if closed_bar is not None and self.candle_aggregator.should_evaluate(closed_bar):
+            allowed, reason = self.circuit_breaker.check_allowed()
+            if allowed:
+                self.candle_aggregator.in_flight = True
+                task = asyncio.create_task(
+                    self._run_auto_eval(closed_bar),
+                    name=f"xau-auto-eval-{closed_bar.timestamp}",
+                )
+                self._eval_tasks.add(task)
+                task.add_done_callback(self._eval_tasks.discard)
+            else:
+                self.candle_aggregator.mark_eval_finished(
+                    status="CIRCUIT_BREAKER_BLOCKED", error=reason
+                )
+                await self.publish_audit_event(
+                    source="auto_eval_scheduler",
+                    severity="WARN",
+                    event_type="AUTO_EVAL_SKIPPED",
+                    summary=f"Skipped candle-close eval {closed_bar.timestamp}: {reason}",
+                    payload={"candle_ts": closed_bar.timestamp, "reason": reason},
+                )
 
     async def publish_agent_update(self, agent: dict[str, Any]) -> None:
         self.agents[agent["id"]] = agent
@@ -726,6 +822,8 @@ def create_streaming_app(
     settings: Settings | None = None,
     *,
     feed_adapter: MarketFeedAdapter | None = None,
+    zcash_feed: ZcashPublicWsFeed | None = None,
+    candle_aggregator: CandleCloseAggregator | None = None,
     supabase_writer: SupabaseAsyncWriter | None = None,
     macro_enricher: MacroNewsEnricher | None = None,
     trade_memory: TradeMemoryStore | None = None,
@@ -738,19 +836,24 @@ def create_streaming_app(
     allowed_origins = cfg.allowed_origins_list()
     writer = supabase_writer if supabase_writer is not None else SupabaseAsyncWriter(cfg)
     feed = feed_adapter if feed_adapter is not None else get_market_feed_adapter(cfg)
+    zfeed = zcash_feed if zcash_feed is not None else get_zcash_ws_feed(cfg)
     enricher = macro_enricher if macro_enricher is not None else MacroNewsEnricher(cfg)
     hub = TradingBroadcastHub(
         cfg,
         supabase_writer=writer,
+        macro_enricher=enricher,
         trade_memory=trade_memory,
         telegram_notifier=telegram_notifier,
         zcash_desk=zcash_desk,
         circuit_breaker=circuit_breaker,
+        candle_aggregator=candle_aggregator,
+        zcash_feed_health=zfeed.health() if zfeed is not None else None,
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         feed_task: asyncio.Task[None] | None = None
+        zcash_task: asyncio.Task[None] | None = None
         await writer.start()
 
         async def _pump_feed() -> None:
@@ -762,12 +865,31 @@ def create_streaming_app(
             finally:
                 hub.feed_health = feed.health()
 
+        async def _pump_zcash_feed() -> None:
+            assert zfeed is not None
+            try:
+                async for ztick in zfeed.stream_ticks():
+                    hub.zcash_feed_health = zfeed.health()
+                    await hub.publish_zcash_tick(ztick.price, timestamp_utc=ztick.timestamp)
+            finally:
+                hub.zcash_feed_health = zfeed.health()
+
         if feed is not None:
             feed_task = asyncio.create_task(_pump_feed(), name="market-feed-pump")
+        if zfeed is not None and zfeed.enabled:
+            zcash_task = asyncio.create_task(_pump_zcash_feed(), name="zcash-feed-pump")
 
         try:
             yield
         finally:
+            if zfeed is not None:
+                await zfeed.close()
+            if zcash_task is not None:
+                zcash_task.cancel()
+                try:
+                    await zcash_task
+                except asyncio.CancelledError:
+                    pass
             if feed is not None:
                 await feed.close()
             if feed_task is not None:
@@ -776,12 +898,16 @@ def create_streaming_app(
                     await feed_task
                 except asyncio.CancelledError:
                     pass
+            for task in list(hub._eval_tasks):
+                task.cancel()
+            if hub._eval_tasks:
+                await asyncio.gather(*list(hub._eval_tasks), return_exceptions=True)
             await enricher.close()
             await writer.stop()
 
     app = FastAPI(
         title="XAU/USD 6-Agent Trading Stream API",
-        version="2.2.0",
+        version="2.3.0",
         lifespan=lifespan,
     )
     app.add_middleware(
@@ -797,11 +923,14 @@ def create_streaming_app(
     app.state.trade_memory = hub.trade_memory
     app.state.telegram_notifier = hub.telegram
     app.state.zcash_desk = hub.zcash_desk
+    app.state.zcash_feed = zfeed
+    app.state.candle_aggregator = hub.candle_aggregator
     app.state.circuit_breaker = hub.circuit_breaker
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
         suite = hub.strategy_suite or {}
+        z_health = zfeed.health().model_dump(mode="json") if zfeed else hub.zcash_feed_health.model_dump(mode="json")
         return {
             "status": "ok",
             "symbol": cfg.symbol,
@@ -810,6 +939,8 @@ def create_streaming_app(
             "checkpoint_backend": cfg.checkpoint_backend,
             "feed_provider": cfg.feed_provider,
             "feed_health": feed.health().model_dump(mode="json") if feed else hub.feed_health.model_dump(mode="json"),
+            "zcash_feed_health": z_health,
+            "auto_eval": hub.candle_aggregator.status(),
             "supabase_enabled": writer.enabled,
             "macro_enrichment": enricher.status(),
             "telegram_notifier": hub.telegram.status(),
@@ -837,7 +968,8 @@ def create_streaming_app(
 
     @app.get("/zcash-desk/status")
     async def zcash_desk_status() -> dict[str, Any]:
-        return hub.zcash_desk.status()
+        z_health = zfeed.health().model_dump(mode="json") if zfeed else hub.zcash_feed_health.model_dump(mode="json")
+        return {**hub.zcash_desk.status(), "feedHealth": z_health}
 
     @app.post("/zcash-desk/simulate-tick")
     async def zcash_desk_simulate_tick(req: ZcashSimulateTickRequest) -> dict[str, Any]:
